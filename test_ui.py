@@ -1,0 +1,1128 @@
+"""Drive the real window without a model: panes, overlay modes, settings.
+
+Builds the app, feeds it fake live text, exercises the subtitle strip in all
+three content modes, then grabs a screenshot of each so the layout can actually
+be looked at rather than assumed.
+"""
+from __future__ import annotations
+
+import io
+import os
+import sys
+import time
+
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.getcwd())
+sys.stdout = io.TextIOWrapper(
+    sys.stdout.buffer, encoding="utf-8", errors="replace", line_buffering=True
+)
+
+import app as app_mod  # noqa: E402
+import streaming  # noqa: E402
+import widgets as wid  # noqa: E402
+
+OUT = os.path.join(os.getcwd(), "_ui_check")
+os.makedirs(OUT, exist_ok=True)
+
+failures: list[str] = []
+
+
+def check(label: str, ok: bool, detail: str = "") -> None:
+    print(f"  {'OK  ' if ok else 'FAIL'} {label}{(' — ' + detail) if detail else ''}")
+    if not ok:
+        failures.append(label)
+
+
+def settle(ui, rounds: int = 3, pause: float = 0.05) -> None:
+    for _ in range(rounds):
+        ui.update()
+        time.sleep(pause)
+
+
+# ---------------------------------------------------------------- japanese
+
+print("\n[1] jonction des mots japonais / chinois")
+W = streaming.Word
+ja = [W("今日", 0, 0.3), W("は", 0.3, 0.4), W("微分", 0.4, 0.8), W("を", 0.8, 0.9),
+      W("勉強", 0.9, 1.3), W("します", 1.3, 1.6), W("。", 1.6, 1.7)]
+joined_ja = streaming._join(ja)
+check("japonais sans espaces", joined_ja == "今日は微分を勉強します。", joined_ja)
+
+en = [W(" Today", 0, 0.3), W(" we", 0.3, 0.4), W(" study", 0.4, 0.8), W(".", 0.8, 0.9)]
+check("anglais avec espaces", streaming._join(en) == "Today we study.")
+
+check("langue ja proposée", ("Japonais", "ja") in app_mod.LANG_CHOICES)
+import asr  # noqa: E402
+import translate  # noqa: E402
+
+check("ja votable en auto", "ja" in asr.SUPPORTED)
+check("ja traduisible", translate.FLORES.get("ja") == "jpn_Jpan")
+
+# ---------------------------------------------------------------------- UI
+
+print("\n[2] fenêtre principale")
+ui = app_mod.App()
+settle(ui, 2)
+check("case « Mode direct » retirée", not hasattr(ui, "var_live"))
+check("4 langues proposées", len(ui.cb_lang["values"]) == 4)
+check("source présélectionnée", ui.cb_device.current() >= 0, ui.cb_device.get())
+
+ui.cb_lang.current(2)
+settle(ui, 1)
+check("Select.current/get", ui.cb_lang.get() == "Japonais")
+check("code langue lu", app_mod.LANG_CHOICES[ui.cb_lang.current()][1] == "ja")
+ui.cb_lang.current(0)
+
+print("\n[3] deux volets côte à côte")
+check("volet français caché sans traduction", not ui.pane_fr.winfo_ismapped())
+ui.var_translate.set(True)
+ui._apply_split()
+settle(ui)
+check("volet français affiché", ui.pane_fr.winfo_ismapped())
+check(
+    "volets côte à côte, largeurs proches",
+    abs(ui.pane_src.winfo_width() - ui.pane_fr.winfo_width()) < 30,
+    f"{ui.pane_src.winfo_width()} / {ui.pane_fr.winfo_width()}",
+)
+check("français à droite", ui.pane_fr.winfo_x() > ui.pane_src.winfo_x())
+
+for committed, pending in [
+    ("", "Today we"),
+    ("Today we", "will study the"),
+    ("Today we will study the chain", "rule"),
+]:
+    ui._live_update(committed, pending, 3.0)
+    settle(ui, 1, 0.03)
+
+line = app_mod.Line(
+    0, 3.0, "Today we will study the chain rule.",
+    "Aujourd'hui nous allons étudier la règle de dérivation en chaîne.", "en", 0.0,
+)
+ui.lines.append(line)
+ui._live_finalize(line)
+settle(ui)
+left = ui.txt.get("1.0", "end")
+right = ui.txt_fr.get("1.0", "end")
+check("original à gauche", "chain rule" in left and "règle de" not in left)
+check("traduction à droite", "règle de dérivation" in right and "chain rule" not in right)
+
+# ------------------------------------------------------------------ overlay
+
+print("\n[4] sous-titres : les trois modes")
+ui.var_overlay.set(True)
+ui.tg_overlay.refresh()
+ui._toggle_overlay()
+settle(ui)
+strip = ui.overlay
+check("overlay ouvert", strip is not None)
+check("coins transparents (Windows)", strip._keyed)
+strip.commit_sentence(line.original, line.translation)
+strip.update_text("The second sentence", "starts here")
+settle(ui)
+
+
+def slot_texts():
+    small, big = strip._slots()
+    return "".join(t for t, _ in small), "".join(t for t, _ in big)
+
+
+strip.apply(mode="orig")
+small, big = slot_texts()
+check("mode transcription : original en gros", "second sentence" in big and "règle" not in big)
+
+strip.apply(mode="trad")
+small, big = slot_texts()
+check("mode traduction : français en gros", "règle de dérivation" in big)
+check("mode traduction : pas d'anglais", "second sentence" not in small + big)
+
+strip.apply(mode="both", primary="trad")
+small, big = slot_texts()
+check("les deux / français en gros", "règle de dérivation" in big and "second sentence" in small)
+
+strip.apply(primary="orig")
+small, big = slot_texts()
+check("les deux / original en gros", "second sentence" in big and "règle de dérivation" in small)
+
+print("\n[5] réglages")
+h_before = strip.winfo_height()
+strip.apply(font_size=44)
+settle(ui)
+check("taille du texte appliquée", strip.winfo_height() > h_before,
+      f"{h_before} -> {strip.winfo_height()}")
+strip.apply(font_size=12)
+
+strip.apply(width_pct=80)
+settle(ui)
+w_before = strip.winfo_width()
+strip.apply(width_pct=30)
+settle(ui)
+check("largeur appliquée", strip.winfo_width() < w_before,
+      f"{w_before} -> {strip.winfo_width()}")
+strip.apply(width_pct=76)
+
+strip.apply(opacity=60)
+check("opacité appliquée", abs(float(strip.attributes("-alpha")) - 0.6) < 0.02)
+strip.apply(opacity=100)
+
+y_bottom = strip.winfo_y()
+strip.apply(anchor="top")
+settle(ui)
+check("position haute appliquée", strip.winfo_y() < y_bottom,
+      f"{y_bottom} -> {strip.winfo_y()}")
+strip.apply(anchor="bottom")
+
+strip.apply(show_prev=False)
+small, _ = slot_texts()
+strip.apply(mode="orig")
+small, _ = slot_texts()
+check("phrase précédente masquable", small == "")
+strip.apply(show_prev=True, mode="both", primary="trad")
+
+# The strip must not shrink back while a sentence is still being spoken.
+strip.commit_sentence("Court.", "Court.")
+settle(ui)
+h_short = strip.winfo_height()
+strip.update_text("A" * 300, "")
+settle(ui)
+h_long = strip.winfo_height()
+strip.update_text("A", "")
+settle(ui)
+check("pas de rétrécissement en cours de phrase", strip.winfo_height() == h_long,
+      f"court {h_short}, long {h_long}, puis {strip.winfo_height()}")
+strip.commit_sentence("Fin.", "Fin.")
+settle(ui)
+check("rétrécit après la phrase", strip.winfo_height() < h_long)
+
+ui.open_settings()
+settle(ui)
+check("fenêtre de réglages ouverte", ui.settings_win is not None)
+ui.settings_win.seg_mode.set("trad", notify=True)
+settle(ui)
+check("mode changé depuis les réglages", strip.mode == "trad")
+check("segment « en gros » désactivé hors mode double",
+      not ui.settings_win.seg_primary._pills["trad"]._enabled)
+ui.settings_win.seg_mode.set("both", notify=True)
+settle(ui)
+check("segment « en gros » réactivé", ui.settings_win.seg_primary._pills["trad"]._enabled)
+
+print("\n[6] rien de rogné en bas du bandeau")
+
+
+def clipped() -> str:
+    """Empty string when the last display line fits inside the strip."""
+    settle(ui, 3)
+    info = strip.txt.dlineinfo("end-1c")
+    if info is None:
+        return "dernière ligne hors champ"
+    bottom = info[1] + info[3]
+    avail = strip.txt.winfo_height()
+    return "" if bottom <= avail else f"déborde de {bottom - avail}px"
+
+
+for size in (18, 28, 40, 52):
+    strip.apply(mode="both", primary="trad", font_size=size, width_pct=76)
+    strip.commit_sentence(
+        "Today we will study the chain rule.",
+        "Aujourd'hui nous allons étudier la règle de dérivation en chaîne.",
+    )
+    strip.update_text("今日は微分を勉強します", "これは重要です")
+    why = clipped()
+    check(f"texte entier visible à {size} px", why == "", why)
+
+strip.apply(mode="orig", font_size=28)
+strip.update_text("A very long sentence " * 6, "and its provisional tail")
+why = clipped()
+check("phrase longue repliée sans rognure", why == "", why)
+
+
+# ------------------------------------------------------------------ typing
+
+print("\n[7] écriture animée")
+
+
+class Ev:
+    """Minimal stand-in for a tkinter event."""
+
+
+def at(widget, x: int, y: int) -> Ev:
+    ev = Ev()
+    ev.x, ev.y = x, y
+    ev.x_root = widget.winfo_rootx() + x
+    ev.y_root = widget.winfo_rooty() + y
+    return ev
+
+
+def live_text() -> str:
+    return ui.txt.get(ui._live_anchor, "end-1c") if ui._live_anchor else ""
+
+
+ui.var_anim.set(True)
+ui._apply_anim()
+ui.typer.clear()
+ui._live_anchor = None
+ui.typer.set_speed(3)
+phrase = "Today we will study the chain rule in some detail"
+ui._live_update("", phrase, 1.0)
+check("rien n'est écrit au premier instant", live_text() == "", repr(live_text()))
+settle(ui, 4, 0.03)
+mid = live_text()
+check("le texte s'écrit progressivement", 0 < len(mid) < len(phrase),
+      f"{len(mid)}/{len(phrase)} caractères")
+settle(ui, 45, 0.03)
+check("puis la phrase arrive en entier", live_text() == phrase, repr(live_text()[-22:]))
+
+# A revision of the provisional tail must not rewind the settled head.
+# `pending` never carries its own separator: `_live_update` adds it.
+ui._live_update("Today we will study", "the chair", 1.0)
+after = live_text()
+check("une correction ne réécrit que la fin",
+      after.startswith("Today we will study the cha"), repr(after))
+
+ui.var_anim.set(False)
+ui._apply_anim()
+ui.typer.clear()
+ui._live_anchor = None
+ui._live_update("", "Tout d'un coup", 1.0)
+check("animation coupée : tout s'affiche d'un bloc", live_text() == "Tout d'un coup",
+      repr(live_text()))
+ui.var_anim.set(True)
+ui._apply_anim()
+ui.typer.clear()
+ui.typer.set_speed(10)
+
+# ------------------------------------------------------------- mouse resize
+
+print("\n[8] bandeau redimensionné à la souris")
+strip.apply(mode="both", primary="trad", font_size=28, width_pct=60, anchor="bottom")
+settle(ui)
+
+w0 = strip.winfo_width()
+strip._grab(at(strip, w0 - 3, strip.winfo_height() // 2))
+check("bord droit reconnu", strip._grip == "e", repr(strip._grip))
+strip._move(at(strip, w0 + 117, strip.winfo_height() // 2))
+settle(ui)
+check("largeur suivie à la souris", strip.winfo_width() > w0 + 80,
+      f"{w0} -> {strip.winfo_width()}")
+check("largeur en % mise à jour", strip.width_pct > 60, f"{strip.width_pct} %")
+strip._release(at(strip, 0, 0))
+
+f0, h0 = strip.font_size, strip.winfo_height()
+strip._grab(at(strip, strip.winfo_width() // 2, h0 - 3))
+check("bord bas reconnu", strip._grip == "s", repr(strip._grip))
+strip._move(at(strip, strip.winfo_width() // 2, h0 + 57))
+settle(ui)
+check("taille du texte suivie à la souris", strip.font_size > f0,
+      f"{f0} -> {strip.font_size} px")
+strip._release(at(strip, 0, 0))
+
+mid_ev = at(strip, strip.winfo_width() // 2, strip.winfo_height() // 2)
+check("le milieu déplace au lieu de redimensionner", strip._zone(mid_ev) == "")
+check("coin reconnu", strip._zone(at(strip, 2, 2)) == "nw")
+
+ui.open_settings()
+settle(ui)
+strip._grab(at(strip, strip.winfo_width() - 3, strip.winfo_height() // 2))
+strip._move(at(strip, strip.winfo_width() - 123, strip.winfo_height() // 2))
+strip._release(at(strip, 0, 0))
+settle(ui)
+check("les réglages suivent le redimensionnement",
+      ui.settings_win.sliders["width_pct"].get() == strip.width_pct,
+      f"curseur {ui.settings_win.sliders['width_pct'].get()} / bandeau {strip.width_pct}")
+check("curseur de vitesse d'écriture présent", hasattr(ui.settings_win, "sl_speed"))
+ui.settings_win.sl_speed.set(2)
+ui.set_type_speed(2)
+check("vitesse d'écriture réglable", ui.typer.catch_up_ms > 700, f"{ui.typer.catch_up_ms} ms")
+ui.set_type_speed(8)
+
+# ---------------------------------------------------------------- targets
+
+print("\n[9] langues de traduction")
+check("trois cibles proposées",
+      [t[1] for t in translate.TARGETS] == ["fr", "en", "zh"],
+      str(translate.TARGETS))
+check("NLLB les connaît toutes",
+      all(translate.FLORES.get(code) for _n, code in translate.TARGETS))
+ui.cb_target.current(1)
+ui._target_chosen(1)
+settle(ui, 1)
+check("cible anglaise retenue", ui.target_lang == "en")
+check("volet de droite renommé", ui.bg.itemcget(ui.cap_trad, "text") == "ANGLAIS",
+      ui.bg.itemcget(ui.cap_trad, "text"))
+ui.cb_target.current(0)
+ui._target_chosen(0)
+settle(ui, 1)
+check("retour au français", ui.bg.itemcget(ui.cap_trad, "text") == "FRANÇAIS")
+
+# ---------------------------------------------------------------- backdrop
+
+print("\n[10] fond quadrillé réactif")
+bg = ui.bg
+grid = bg.find_withtag("grid")
+check("quadrillage dessiné", len(grid) > 10, f"{len(grid)} lignes")
+check("halo prêt", len(bg.find_withtag("halo")) == wid.SquareBg.RINGS)
+order = list(bg.find_all())
+front = bg.find_withtag("fg")
+check("le texte reste au-dessus du fond",
+      min(order.index(i) for i in front) > max(order.index(i) for i in grid))
+
+before = bg.itemcget(grid[0], "fill")
+ui._pick_grid_color("#3b82f6")
+settle(ui, 2)
+after = bg.itemcget(bg.find_withtag("grid")[0], "fill")
+check("palette appliquée", after != before, f"{before} -> {after}")
+
+ui.sw_grid._click(at(bg, 2 + 4 * (wid.Swatches.DOT + wid.Swatches.GAP) + 5, 10))
+check("clic sur une pastille", ui.grid_color == wid.GRID_COLORS[4][1],
+      ui.grid_color)
+ui._pick_grid_color(wid.GRID_DEFAULT)
+ui.sw_grid.set(wid.GRID_DEFAULT)
+check("vert par défaut", wid.GRID_DEFAULT == "#22c55e")
+
+bg._on_motion(at(bg, 320, 24))
+check("les voisines s'allument au passage", len(bg._flares) > 0, str(len(bg._flares)))
+settle(ui, 26, 0.03)
+check("et s'éteignent toutes seules", not bg._flares, str(len(bg._flares)))
+
+
+# ------------------------------------------------------- live translation
+
+print("\n[11] traduction en cours de phrase")
+
+
+class FakeTr:
+    """Stands in for NLLB: slow enough to be overtaken, loud about its calls."""
+
+    def __init__(self, delay=0.12):
+        self.delay = delay
+        self.calls = []
+
+    def translate(self, text, src, beams=4, prefix="", leash=0):
+        self.calls.append((text, beams, prefix))
+        time.sleep(self.delay)
+        return (prefix + " " if prefix else "") + text.upper()
+
+
+LT = translate.LiveTranslator
+SRC = "one two three four five six seven eight nine ten"
+
+pol = LT(FakeTr(), lambda *a: None, lambda *a: None)
+first = pol._advance("Aujourd'hui nous allons etudier la chimie.", SRC, "en")
+check("le premier brouillon s'affiche tout de suite",
+      first[1] == "Aujourd'hui nous allons etudier la", str(first))
+check("la fin inventee est retiree", "chimie" not in "".join(first), str(first))
+grown = pol._advance("Aujourd'hui nous allons etudier la chimie des solutions.",
+                     SRC, "en")
+check("ce qui etait a l'ecran est tenu pour acquis",
+      grown[0] == "Aujourd'hui nous allons etudier la", str(grown))
+check("seule la suite est nouvelle", grown[1] == "chimie des", str(grown))
+check("rien n'est jamais retire",
+      pol._advance("Aujourd'hui nous", SRC, "en")[0].startswith(
+          "Aujourd'hui nous allons etudier la chimie des"), str(pol._shown))
+
+short = LT(FakeTr(), lambda *a: None, lambda *a: None)
+short._advance("un deux trois quatre cinq six sept huit neuf dix onze douze",
+               "one two three", "en")
+check("l'affichage ne depasse pas ce qui a ete dit",
+      len(short._shown.split()) <= 4, short._shown)
+cjk = LT(FakeTr(), lambda *a: None, lambda *a: None)
+cjk._advance("un deux trois quatre cinq six sept huit", "今天我们学习链式法则", "zh")
+check("le rythme du chinois est compte en caracteres",
+      len(cjk._shown.split()) <= 6, cjk._shown)
+
+pol.reset()
+check("une nouvelle phrase repart de zero", pol._shown == "", repr(pol._shown))
+check("et change de numero de phrase", pol._epoch > 0, str(pol._epoch))
+
+check("un fragment trop court n'est pas traduit",
+      (lambda w: (w.draft("Today we", "en"), w._draft)[1])(
+          LT(FakeTr(), lambda *a: None, lambda *a: None)
+      ) is None)
+check("un fragment chinois trop court non plus",
+      (lambda w: (w.draft("今天", "zh"), w._draft)[1])(
+          LT(FakeTr(), lambda *a: None, lambda *a: None)
+      ) is None)
+
+# The translation already shown must be handed to the decoder to continue.
+told: list = []
+cont = LT(FakeTr(delay=0.0), lambda s, t: told.append((s, t)), lambda *a: None)
+cont.start()
+cont.draft("one two three four", "en")
+time.sleep(0.4)
+cont.draft("one two three four five six", "en")
+time.sleep(0.4)
+check("le decodeur recoit le texte deja affiche a continuer",
+      any(p for _t, _b, p in cont.tr.calls), str(cont.tr.calls))
+check("et il n'a que la suite a ecrire", len(told) >= 2 and told[-1][0] != "",
+      str(told[-1:]))
+
+# A draft of a sentence that has ended must not reach the screen.
+late: list = []
+racer = LT(FakeTr(delay=0.45), lambda s, t: late.append((s, t)), lambda *a: None)
+racer.start()
+racer.draft("one two three four", "en")
+time.sleep(0.05)
+racer.reset()
+time.sleep(0.7)
+check("un brouillon en retard d'une phrase est jete", late == [], str(late))
+racer.stop()
+cont.stop()
+
+seen: list = []
+fake = FakeTr()
+worker = translate.LiveTranslator(
+    fake,
+    lambda stable, tail: seen.append(("d", stable, tail)),
+    lambda seq, text: seen.append(("f", seq, text)),
+    lambda msg: seen.append(("e", msg)),
+)
+worker.start()
+for i in range(6):
+    worker.draft("mot " * (i + 1), "en")
+    time.sleep(0.02)
+time.sleep(0.5)
+drafts = [x for x in seen if x[0] == "d"]
+check("les brouillons dépassés sont abandonnés", 0 < len(drafts) < 6,
+      f"{len(drafts)} traduits sur 6 demandés")
+check("c'est le dernier état qui est traduit",
+      fake.calls[-1][0] == ("mot " * 6).strip(), fake.calls[-1][0])
+check("un brouillon a deux faisceaux, abordable car il continue",
+      fake.calls[-1][1] == translate.LiveTranslator.DRAFT_BEAMS,
+      str(fake.calls[-1][1]))
+
+for i in range(3):
+    worker.final(i, f"phrase {i}", "en")
+time.sleep(0.8)
+finals = [x for x in seen if x[0] == "f"]
+check("aucune phrase finale n'est perdue", len(finals) == 3, str(len(finals)))
+check("une phrase finale passe en faisceau", fake.calls[-1][1] == 4)
+worker.stop()
+
+
+class BadTr:
+    def translate(self, *a, **k):
+        raise RuntimeError("boum")
+
+
+answers: list = []
+errors: list = []
+broken = translate.LiveTranslator(
+    BadTr(), lambda *a: None, lambda seq, text: answers.append((seq, text)),
+    errors.append,
+)
+broken.start()
+broken.final(7, "quelque chose", "en")
+time.sleep(0.3)
+check("une traduction qui échoue répond quand même", answers == [(7, "")], str(answers))
+check("et l'erreur remonte à l'écran", bool(errors), str(errors))
+broken.stop()
+
+# ------------------------------------------------------------------ pinyin
+
+print("\n[12] pinyin")
+sound = translate.pinyin("今天我们学习")
+check("pinyin du chinois", sound.startswith("jīn tiān wǒ men"), sound)
+check("un syllabe par caractère", len(sound.split()) == 6, sound)
+check("pas de pinyin sur du japonais", translate.pinyin("今日は微分を勉強します") == "",
+      translate.pinyin("今日は微分を勉強します"))
+check("pas de pinyin sur de l'alphabet latin", translate.pinyin("Today we study") == "")
+check("les kana distinguent le japonais du chinois",
+      translate.is_chinese("学习") and not translate.is_chinese("勉強します"))
+
+# ------------------------------------------------------------ lyrics view
+
+print("\n[13] vue paroles")
+ui.var_lyrics.set(True)
+ui.tg_lyrics.refresh()
+ui._apply_view()
+settle(ui, 3)
+check("les volets disparaissent", not ui.pane_src.winfo_ismapped())
+check("la colonne paroles apparaît", ui.lyrics.winfo_ismapped())
+check("texte centré", ui.lyrics.txt.tag_cget("now", "justify") == "center")
+
+ui.lyrics.clear()
+ui.lyrics.live("今天我们学习链式法则", "", "Aujourd'hui nous étudions", " la règle")
+settle(ui, 2)
+rows = [r for r in ui.lyrics.txt.get("1.0", "end").split("\n") if r.strip()]
+check("trois lignes : pinyin, chinois, traduction", len(rows) == 3, str(rows))
+check("le pinyin est au-dessus", rows[0].startswith("jīn tiān"), rows[0])
+check("puis les caractères", rows[1] == "今天我们学习链式法则", rows[1])
+check("puis la traduction", rows[2] == "Aujourd'hui nous étudions la règle", rows[2])
+pend = ui.lyrics.txt.tag_ranges("tr_pend")
+check("la fin de traduction reste provisoire",
+      bool(pend) and ui.lyrics.txt.get(*pend[:2]).strip() == "la règle",
+      ui.lyrics.txt.get(*pend[:2]) if pend else "aucune")
+
+ui.lyrics.commit("今天我们学习链式法则", "Aujourd'hui nous étudions la règle")
+ui.lyrics.live("The next sentence", " starts")
+settle(ui, 2)
+gone = ui.lyrics.txt.tag_ranges("past")
+check("la phrase précédente passe en estompé",
+      bool(gone) and ui.lyrics.txt.get(*gone[:2]) == "今天我们学习链式法则",
+      ui.lyrics.txt.get(*gone[:2]) if gone else "aucune")
+fresh = ui.lyrics.txt.tag_ranges("now")
+check("et la nouvelle est en clair",
+      bool(fresh) and ui.lyrics.txt.get(*fresh[:2]) == "The next sentence",
+      ui.lyrics.txt.get(*fresh[:2]) if fresh else "aucune")
+
+ui._font_size = 26
+ui.lyrics.set_size(26)
+settle(ui, 2)
+check("la taille suit A+ / A−",
+      ui.lyrics.txt.tag_cget("now", "font") != ui.lyrics.txt.tag_cget("tr", "font"))
+ui._font_size = 18
+ui.lyrics.set_size(18)
+
+# -------------------------------------------------------- small window
+
+print("\n[14] petite fenêtre")
+
+
+def overflowing() -> list:
+    """Widgets that stick out of the window."""
+    out = []
+    width, height = ui.winfo_width(), ui.winfo_height()
+    for child in ui.bg.place_slaves():
+        if not child.winfo_ismapped():
+            continue
+        if (child.winfo_x() + child.winfo_width() > width + 1
+                or child.winfo_y() + child.winfo_height() > height + 1):
+            out.append(f"{child.winfo_class()}@{child.winfo_x()},{child.winfo_y()}")
+    return out
+
+
+check("la limite descend sous 400 px", ui.minsize()[0] <= 400, str(ui.minsize()))
+ui.var_lyrics.set(False)
+ui.tg_lyrics.refresh()
+ui._apply_view()
+ui.geometry("420x300")
+settle(ui, 5, 0.05)
+check("la carte de réglages s'efface", not ui.card.winfo_ismapped())
+check("un bouton démarrer compact la remplace", ui.btn_mini.winfo_ismapped())
+check("le texte occupe toute la place", ui.pane_src.winfo_ismapped())
+check("rien ne déborde à 420x300", not overflowing(), str(overflowing()))
+
+ui.geometry("600x430")
+settle(ui, 5, 0.05)
+check("volets empilés quand c'est étroit",
+      ui.pane_fr.winfo_y() > ui.pane_src.winfo_y() + 10
+      and abs(ui.pane_fr.winfo_x() - ui.pane_src.winfo_x()) < 3,
+      f"src {ui.pane_src.winfo_x()},{ui.pane_src.winfo_y()}  "
+      f"fr {ui.pane_fr.winfo_x()},{ui.pane_fr.winfo_y()}")
+check("rien ne déborde à 600x430", not overflowing(), str(overflowing()))
+
+ui.geometry("1140x760")
+settle(ui, 5, 0.05)
+check("la carte revient en grand", ui.card.winfo_ismapped())
+check("volets côte à côte de nouveau",
+      abs(ui.pane_fr.winfo_y() - ui.pane_src.winfo_y()) < 3)
+check("rien ne déborde à 1140x760", not overflowing(), str(overflowing()))
+
+
+# ------------------------------------------- strip: live translation, pinyin
+
+print("\n[15] bandeau : traduction en cours et pinyin")
+strip.apply(mode="both", primary="trad", font_size=28, width_pct=76, show_prev=True)
+strip.commit_sentence("今天我们学习链式法则", "Aujourd'hui nous etudions.")
+strip.update_text("它告诉我们", "如何求导")
+strip.update_translation("Elle nous dit", "comment deriver")
+settle(ui, 2)
+small, big = strip._slots()
+low = "".join(t for t, _tag in big)
+check("le brouillon de traduction passe dans le bandeau",
+      "Elle nous dit" in low, low[:60])
+check("sa fin reste provisoire",
+      any(tag == "pend" for _t, tag in big), str([tag for _t, tag in big]))
+check("pas de pinyin au-dessus du français", strip._sound(big) == "",
+      strip._sound(big))
+
+strip.apply(primary="orig")
+settle(ui, 2)
+small, big = strip._slots()
+check("pinyin au-dessus du chinois", strip._sound(big).startswith("tā gào sù"),
+      strip._sound(big))
+check("et il est bien à l'écran", "tā gào sù" in strip.txt.get("1.0", "end"),
+      strip.txt.get("1.0", "end")[:50])
+
+h_with, need_with = strip.winfo_height(), strip._needed_height()
+strip.update_text("It tells us", " how to differentiate")
+settle(ui, 3)
+check("la ligne de pinyin disparaît avec le chinois",
+      strip._needed_height() < need_with,
+      f"{need_with} -> {strip._needed_height()} px nécessaires")
+check("mais le bandeau ne rétrécit pas en cours de phrase",
+      strip.winfo_height() == h_with, f"{h_with} -> {strip.winfo_height()}")
+
+strip.apply(primary="trad")
+strip.commit_sentence("Fin de phrase.", "Fin de phrase.")
+settle(ui, 2)
+check("le brouillon est oublié à la fin de la phrase",
+      strip._trad_live == ("", ""), str(strip._trad_live))
+check("la traduction définitive prend sa place",
+      "".join(t for t, _tag in strip._slots()[1]) == "Fin de phrase.",
+      "".join(t for t, _tag in strip._slots()[1]))
+strip.apply(mode="both", primary="trad", font_size=28)
+
+# ------------------------------------------------------------------ captures
+
+strip.apply(mode="both", primary="trad", font_size=28, width_pct=76)
+strip.commit_sentence(
+    "Today we will study the chain rule.",
+    "Aujourd'hui nous allons étudier la règle de dérivation en chaîne.",
+)
+strip.update_text("今日は微分を勉強します", "これは重要です")
+settle(ui, 4)
+
+try:
+    from PIL import ImageGrab
+
+    # ImageGrab captures the screen, so the window has to actually be on top.
+    ui.attributes("-topmost", True)
+    ui.lift()
+    ui.focus_force()
+    settle(ui, 12, 0.08)
+    # Walk the pointer across the backdrop so the halo and a few lit cells are
+    # in the picture: a still of an idle grid shows none of the effect.
+    for step in range(7):
+        ui.bg._on_motion(at(ui.bg, 300 + step * 26, 150 + step * 9))
+        settle(ui, 1, 0.012)
+    box = (ui.winfo_rootx(), ui.winfo_rooty(),
+           ui.winfo_rootx() + ui.winfo_width(), ui.winfo_rooty() + ui.winfo_height())
+    ImageGrab.grab(bbox=box).save(os.path.join(OUT, "fenetre.png"))
+
+    ui.settings_win.lift()
+    settle(ui, 6, 0.08)
+    box = (ui.settings_win.winfo_rootx() - 2, ui.settings_win.winfo_rooty() - 28,
+           ui.settings_win.winfo_rootx() + ui.settings_win.winfo_width() + 2,
+           ui.settings_win.winfo_rooty() + ui.settings_win.winfo_height() + 2)
+    ImageGrab.grab(bbox=box).save(os.path.join(OUT, "reglages.png"))
+
+    strip.lift()
+    settle(ui, 6, 0.08)
+    pad = 26
+    box = (max(0, strip.winfo_rootx() - pad), max(0, strip.winfo_rooty() - pad),
+           strip.winfo_rootx() + strip.winfo_width() + pad,
+           strip.winfo_rooty() + strip.winfo_height() + pad)
+    ImageGrab.grab(bbox=box).save(os.path.join(OUT, "overlay.png"))
+    # The lyrics column, and the window shrunk to a corner of the screen.
+    # Both float above the main window, and ImageGrab photographs the screen.
+    for floater in (ui.settings_win, ui.overlay):
+        if floater is not None:
+            floater.withdraw()
+    ui.lift()
+    ui.var_lyrics.set(True)
+    ui.tg_lyrics.refresh()
+    ui._apply_view()
+    ui.lyrics.clear()
+    ui.lyrics.commit("The derivative of a composite function.",
+                     "La derivee d'une fonction composee.")
+    ui.lyrics.commit("今天我们学习链式法则",
+                     "Aujourd'hui nous etudions la regle de derivation en chaine.")
+    ui.lyrics.live("它告诉我们如何对复合函数求导", "，这很重要",
+                   "Elle nous dit comment deriver", " une fonction composee")
+    settle(ui, 10, 0.05)
+    box = (ui.winfo_rootx(), ui.winfo_rooty(),
+           ui.winfo_rootx() + ui.winfo_width(), ui.winfo_rooty() + ui.winfo_height())
+    ImageGrab.grab(bbox=box).save(os.path.join(OUT, "paroles.png"))
+
+    ui.var_lyrics.set(False)
+    ui.var_archive.set(True)
+    ui._apply_view()
+    settle(ui, 8, 0.05)
+    box = (ui.winfo_rootx(), ui.winfo_rooty(),
+           ui.winfo_rootx() + ui.winfo_width(), ui.winfo_rooty() + ui.winfo_height())
+    ImageGrab.grab(bbox=box).save(os.path.join(OUT, "transcriptions.png"))
+    ui.var_archive.set(False)
+    ui.var_lyrics.set(True)
+    ui._apply_view()
+    settle(ui, 4, 0.04)
+
+    # A geometry() request is honoured by the window manager a few cycles
+    # later; grabbing before that photographs the old, large rectangle.
+    ui.geometry("430x330")
+    ui.update_idletasks()
+    settle(ui, 14, 0.06)
+    ui.update_idletasks()
+    box = (ui.winfo_rootx(), ui.winfo_rooty(),
+           ui.winfo_rootx() + ui.winfo_width(), ui.winfo_rooty() + ui.winfo_height())
+    print(f"       petit.png : {box[2]-box[0]}x{box[3]-box[1]}")
+    ImageGrab.grab(bbox=box).save(os.path.join(OUT, "petit.png"))
+    ui.geometry("1140x760")
+    ui.var_lyrics.set(False)
+    ui.tg_lyrics.refresh()
+    ui._apply_view()
+    for floater in (ui.settings_win, ui.overlay):
+        if floater is not None:
+            floater.deiconify()
+    settle(ui, 3)
+    print(f"       captures dans {OUT}")
+except Exception as exc:
+    print(f"       capture impossible : {exc}")
+
+# Settings survive a close/reopen, and closing from the strip unticks the chip.
+ui.settings_win.close()
+settle(ui)
+check("réglages refermés", ui.settings_win is None)
+strip.apply(font_size=36, mode="trad")
+ui.overlay.close()
+settle(ui)
+check("fermeture depuis l'overlay", ui.overlay is None and not ui.var_overlay.get())
+ui.var_overlay.set(True)
+ui.tg_overlay.refresh()
+ui._toggle_overlay()
+settle(ui)
+check("réglages conservés à la réouverture",
+      ui.overlay.font_size == 36 and ui.overlay.mode == "trad",
+      f"{ui.overlay.font_size}px, mode {ui.overlay.mode}")
+
+# ------------------------------------------------- the transcripts tab
+
+print("\n[16] onglet transcriptions")
+import archive  # noqa: E402
+
+check("une date de dossier devient lisible",
+      archive.pretty("2026-03-09_14h05") == "9 mars, 14h05",
+      archive.pretty("2026-03-09_14h05"))
+check("un nom inattendu est laissé tel quel",
+      archive.pretty("brouillon") == "brouillon")
+
+fake_root = os.path.join(OUT, "_sessions")
+os.makedirs(os.path.join(fake_root, "2026-03-09_14h05"), exist_ok=True)
+os.makedirs(os.path.join(fake_root, "2026-03-10_09h00"), exist_ok=True)
+io.open(os.path.join(fake_root, "2026-03-09_14h05", "transcription.md"),
+        "w", encoding="utf-8").write(
+    "# Cours du 09/03/2026 14:05\n\n- Source : Haut-parleurs\n"
+    "- Modèle : large-v3-turbo\n- Mode : transcription + traduction (français)\n"
+    "\n---\n"
+    "\n**[00:00:04]** *(zh)*\n\n> 今天我们学习链式法则\n\n"
+    "Aujourd'hui nous étudions la règle de dérivation.\n"
+    "\n**[00:00:19]** *(zh)*\n\n> 它告诉我们如何求导\n\n"
+    "Elle nous dit comment dériver.\n"
+)
+io.open(os.path.join(fake_root, "2026-03-10_09h00", "transcription.md"),
+        "w", encoding="utf-8").write(
+    "# Cours du 10/03/2026 09:00\n\n- Mode : transcription seule\n\n---\n"
+    "\n**[00:00:02]** *(en)*\n\nThe derivative of a composite function.\n"
+)
+
+sessions = archive.load(fake_root)
+check("les cours sont listés du plus récent au plus ancien",
+      [x.stamp for x in sessions]
+      == ["2026-03-10_09h00", "2026-03-09_14h05"], str([x.stamp for x in sessions]))
+chinese = sessions[1]
+check("les phrases sont relues", len(chinese.entries) == 2,
+      str(len(chinese.entries)))
+check("l'heure est relue", chinese.entries[0].time == "00:00:04",
+      chinese.entries[0].time)
+check("l'original est relu sans son chevron",
+      chinese.entries[0].original == "今天我们学习链式法则",
+      chinese.entries[0].original)
+check("la traduction est relue à part",
+      chinese.entries[0].translation
+      == "Aujourd'hui nous étudions la règle de dérivation.",
+      chinese.entries[0].translation)
+check("un cours sans traduction se relit aussi",
+      sessions[0].entries[0].original == "The derivative of a composite function."
+      and sessions[0].entries[0].translation == "",
+      str(sessions[0].entries[0].original))
+check("les réglages du cours sont relus",
+      any("large-v3-turbo" in h for h in chinese.header), str(chinese.header))
+
+view = archive.ArchiveView(ui, fake_root, size=14)
+view.place(x=0, y=0, width=900, height=420)
+view.refresh()
+settle(ui, 3)
+check("la liste est remplie", view.listing.size() == 2, str(view.listing.size()))
+check("le plus récent est ouvert", view.current.stamp == "2026-03-10_09h00",
+      view.current.stamp)
+shown = view.txt.get("1.0", "end")
+check("le cours s'affiche sans balises Markdown",
+      "**" not in shown and ">" not in shown, shown[:70])
+view.listing.selection_clear(0, "end")
+view.listing.selection_set(1)
+view._on_pick()
+settle(ui, 2)
+check("choisir un cours dans la liste l'ouvre",
+      view.current.stamp == "2026-03-09_14h05", view.current.stamp)
+check("le pinyin accompagne le chinois",
+      "jīn tiān" in view.txt.get("1.0", "end"),
+      view.txt.get("1.0", "end")[:80])
+check("la traduction est sous l'original",
+      "Aujourd'hui nous étudions la règle de dérivation." in
+      view.txt.get("1.0", "end"))
+
+check("le champ annonce ce qu'il fait", view.q.get() == view.HINT, view.q.get())
+view._clear_hint()          # what focusing the box does
+check("et il se vide quand on y écrit", view.q.get() == "", view.q.get())
+view.q.insert(0, "dériver")
+view._on_query()
+settle(ui, 2)
+check("la recherche traverse tous les cours",
+      view.listing.size() == 1 and view.current.stamp == "2026-03-09_14h05",
+      f"{view.listing.size()} cours")
+check("et ne garde que les phrases trouvées",
+      "comment dériver" in view.txt.get("1.0", "end")
+      and "链式法则" not in view.txt.get("1.0", "end"),
+      view.txt.get("1.0", "end")[:80])
+view.q.delete(0, "end")
+view.q.insert(0, "introuvable")
+view._on_query()
+settle(ui, 2)
+check("rien trouvé se dit", view.listing.size() == 0
+      and "Aucune" in view.txt.get("1.0", "end"))
+asked: list = []
+view.on_open_folder = lambda p: asked.append(p)
+view._open_folder()
+check("le dossier reste accessible depuis l'onglet", len(asked) == 1, str(asked))
+view.destroy()
+
+import launcher  # noqa: E402
+
+os.environ["TCL_LIBRARY"] = r"C:aux\_MEI\_tcl_data"
+os.environ["PATH_ORIG"] = "C:\vrai"
+clean = launcher.child_env()
+check("le lanceur ne transmet pas le Tcl de son propre paquet",
+      "TCL_LIBRARY" not in clean, str(clean.get("TCL_LIBRARY")))
+check("et rend au PATH sa valeur d'origine",
+      clean.get("PATH") == "C:\vrai" and "PATH_ORIG" not in clean,
+      str(clean.get("PATH")))
+del os.environ["TCL_LIBRARY"], os.environ["PATH_ORIG"]
+
+check("l'onglet est un troisième affichage, pas un quatrième bouton",
+      hasattr(ui, "tg_archive") and not hasattr(ui, "btn_folder"))
+ui.var_lyrics.set(True)
+ui._apply_view()
+settle(ui, 2)
+ui.var_archive.set(True)
+ui._apply_view()
+settle(ui, 3)
+check("ouvrir les transcriptions referme les paroles",
+      ui.transcripts.winfo_ismapped() and not ui.lyrics.winfo_ismapped()
+      and not ui.var_lyrics.get())
+ui.var_lyrics.set(True)
+ui._apply_view()
+settle(ui, 3)
+check("et revenir aux paroles referme les transcriptions",
+      ui.lyrics.winfo_ismapped() and not ui.transcripts.winfo_ismapped()
+      and not ui.var_archive.get())
+ui.var_lyrics.set(False)
+ui._apply_view()
+settle(ui, 2)
+check("les deux volets reviennent", ui.pane_src.winfo_ismapped())
+
+print("")
+print("[17] onde sonore et fondu du texte")
+import time as _time
+import numpy as _np
+
+_wv = wid.Wave(ui, height=36)
+_sil = _np.zeros(1024, dtype=_np.float32)
+_voice = (0.05 * _np.sin(_np.linspace(0, 120, 1024))
+          * _np.hanning(1024)).astype(_np.float32)
+
+_wv.set(_sil, 0.0)
+check("le silence est une ligne plate", max(_wv._bars) < 0.02)
+_wv.set(_voice, 0.05)
+_shape = list(_wv._bars)
+_steps = len({round(v, 2) for v in _shape})
+check("la parole dessine une onde, pas une barre",
+      max(_shape) > 0.9 and _steps > 8, "%d hauteurs distinctes" % _steps)
+check("l-onde est bien peinte", len(_wv.find_all()) >= _wv.COLS)
+_wv.mode = "spectrum"
+_wv.set(_voice, 0.05)
+check("le clic donne un spectre, pas la meme image",
+      any(abs(a - b) > 0.05 for a, b in zip(_shape, _wv._bars)))
+_wv.mode = "wave"
+_wv.set((_voice * 12).astype(_np.float32), 0.6)
+for _ in range(40):
+    _wv.set(_voice, 0.05)
+check("un pic fort ne rend pas la parole invisible ensuite",
+      max(_wv._bars) > 0.5, "%.2f du plein" % max(_wv._bars))
+_wv.set(None, 0.5)
+check("sans echantillons, le niveau seul suffit encore", max(_wv._bars) > 0.4)
+_wv.destroy()
+
+def _pump(ms):
+    _end = _time.monotonic() + ms / 1000.0
+    while _time.monotonic() < _end:
+        ui.update()
+        _time.sleep(0.004)
+
+import inspect as _inspect
+_src = _inspect.getsource(app_mod.App.__init__)
+import overlay as ov_mod
+_ovsrc = _inspect.getsource(ov_mod.SubtitleOverlay.__init__)
+check("la vitesse par defaut est celle demandee",
+      "self.type_speed = 2" in _src)
+check("l-animation n-a plus de bouton",
+      ui.tg_anim not in ui._chips_l and ui.var_anim.get())
+check("demarrer n-ecrit pas d-audio sur le disque",
+      app_mod.RECORD_AUDIO is False)
+check("le bandeau s-ouvre petit, etroit et transparent",
+      (ov_mod.SubtitleOverlay.__init__.__doc__ or "") is not None
+      and all(v in _ovsrc for v in ('"font_size", 12', '"width_pct", 42',
+                                    '"opacity", 70')))
+ui.set_type_speed(10)
+check("et le reglage 10 pilote les deux typewriters",
+      ui.typer.catch_up_ms == wid.Typewriter.SPEEDS[9]
+      and ui.typer_tr.catch_up_ms == wid.Typewriter.SPEEDS[9]
+      and ui.typer.catch_up_ms <= 120,
+      "%d ms" % ui.typer.catch_up_ms)
+_tp = wid.Typewriter(ui, lambda c, pz: None, speed=10)
+_tp.set_target("Bonjour le", " monde")
+# Long enough to outlast the reveal (110 ms at speed 10) and the 170 ms fade
+# that follows it, or the last burst is still brightening when we look.
+_spans = []
+for _ in range(10):
+    _pump(22)
+    _spans.append(_tp.fade_span())
+_seen = [sp for sp in _spans if sp is not None]
+# Brightness must rise, but only within one run: a second burst legitimately
+# starts a new one, and demanding one rising sequence over the whole sample
+# failed on exactly that.
+_pairs = [
+    (a, b) for a, b in zip(_seen, _seen[1:])
+    if a[0] == b[0] and a[1] == b[1]
+]
+check("le texte neuf monte depuis le fond",
+      len(_seen) >= 3 and _pairs and all(b[2] > a[2] for a, b in _pairs)
+      and all(0.0 <= sp[2] < 1.0 for sp in _seen),
+      " ".join("%.2f" % sp[2] for sp in _seen))
+# Well past the reveal and one whole fade, so "it clears" is about the fade
+# ending and not about where the sampling window happened to stop.
+_pump(2 * wid.Typewriter.FADE_MS)
+check("et le fondu s-eteint une fois fini", _tp.fade_span() is None)
+check("a la vitesse 10 tout est a l-ecran en 150 ms",
+      _tp._shown >= len(_tp._target) - 2,
+      "%d/%d" % (_tp._shown, len(_tp._target)))
+_slow = wid.Typewriter(ui, lambda c, pz: None, speed=1)
+_slow.set_target("x" * 120, "")
+_pump(60)
+_a = _slow.fade_span()
+_pump(40)
+_b = _slow.fade_span()
+check("une rafale etalee s-eclaircit d-un bloc, sans bandes",
+      _a is not None and _b is not None and _b[0] == _a[0] and _b[1] > _a[1])
+
+print("")
+print("[18] supprimer un cours, et le logo")
+import tempfile as _tf
+import shutil as _sh
+
+_tmp = _tf.mkdtemp(prefix="cours-live-test-suppression-")
+
+
+def _make(stamp, phrase):
+    _d = os.path.join(_tmp, stamp)
+    os.makedirs(_d, exist_ok=True)
+    with io.open(os.path.join(_d, "transcription.md"), "w",
+                 encoding="utf-8") as _fh:
+        _fh.write("# Cours\n- Source : test\n\n---\n\n"
+                  "**[00:00:01]** *(en)*\n" + phrase + "\n")
+    return _d
+
+
+_a = _make("2026-03-09_14h05", "Hello world")
+_b = _make("2026-03-10_09h00", "Second lecture")
+
+_busy = {"stamp": None}
+
+
+class _Box:
+    """Stands in for tkinter.messagebox so the flow runs without a dialog."""
+
+    def __init__(self):
+        self.answer = True
+        self.info = []
+        self.errors = []
+        self.asked = []
+
+    def askyesno(self, title, message, **kw):
+        self.asked.append(message)
+        return self.answer
+
+    def showinfo(self, title, message, **kw):
+        self.info.append(message)
+
+    def showerror(self, title, message, **kw):
+        self.errors.append(message)
+
+
+_box = _Box()
+_real_box = archive.messagebox
+archive.messagebox = _box
+
+_av = archive.ArchiveView(ui, _tmp, page=wid.PAGE, size=13,
+                          busy_stamp=lambda: _busy["stamp"])
+_av.refresh()
+check("les deux cours de test sont la", len(_av._shown()) == 2)
+check("le bouton de suppression existe", hasattr(_av, "btn_delete"))
+
+# a lecture being transcribed must not be deletable
+_busy["stamp"] = _av.current.stamp
+_av._delete()
+check("un cours en cours de transcription est protege",
+      bool(_box.info) and len(archive.load(_tmp)) == 2)
+_busy["stamp"] = None
+
+# saying no must change nothing
+_box.answer = False
+_av._delete()
+check("repondre non ne supprime rien",
+      len(_box.asked) == 1 and len(archive.load(_tmp)) == 2)
+check("la demande annonce la corbeille", "corbeille" in _box.asked[0])
+
+# saying yes recycles it and the list follows
+_box.answer = True
+_gone = _av.current.stamp
+_av._delete()
+_left = archive.load(_tmp)
+check("repondre oui met le cours a la corbeille",
+      len(_left) == 1 and _left[0].stamp != _gone,
+      "reste %s" % (_left[0].stamp if _left else "rien"))
+check("et la vue se cale sur le voisin, sans erreur",
+      _av.current is not None and _av.current.stamp == _left[0].stamp
+      and not _box.errors)
+
+archive.messagebox = _real_box
+_av.destroy()
+_sh.rmtree(_tmp, ignore_errors=True)
+
+_ico = os.path.join(os.path.dirname(os.path.abspath(app_mod.__file__)),
+                    "assets", "logo.ico")
+check("le logo est livre avec le programme", os.path.exists(_ico))
+_ok_ico = True
+try:
+    ui.iconbitmap(default=_ico)
+except Exception:
+    _ok_ico = False
+check("Tk accepte le logo comme icone", _ok_ico)
+check("le build de l-exe le reprend",
+      "--icon" in _inspect.getsource(launcher.build))
+
+# The icon has to be ON the window, not merely registered as a default:
+# `iconbitmap(default=...)` alone left WM_GETICON answering 0 and the taskbar
+# kept showing Tk's own feather.
+if os.name == "nt":
+    import ctypes as _ct
+
+    def _icon_of(_win):
+        _win.update_idletasks()
+        _top = _ct.windll.user32.GetAncestor(int(_win.winfo_id()), 2)
+        return _ct.windll.user32.SendMessageW(_top, 0x007F, 1, 0)
+
+    check("la fenetre porte vraiment l-icone", _icon_of(ui) != 0)
+    _sw = ov_mod.SettingsWindow(ui, strip)
+    check("la fenetre de reglages aussi", _icon_of(_sw) != 0)
+    _sw.destroy()
+    _buf = _ct.c_wchar_p()
+    _rc = _ct.windll.shell32.GetCurrentProcessExplicitAppUserModelID(
+        _ct.byref(_buf)
+    )
+    check("le programme a son identite dans la barre des taches",
+          _rc == 0 and "cours-live" in (_buf.value or ""),
+          _buf.value if _rc == 0 else "non definie")
+
+ui.destroy()
+
+print("\nVERDICT :", "UI OK" if not failures else f"ECHECS -> {failures}")
+sys.exit(1 if failures else 0)

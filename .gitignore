@@ -1,0 +1,22 @@
+# Lectures, films and conversations that were transcribed here, with the audio
+# that was recorded alongside them before recording was turned off. Personal,
+# and 1.2 GB of it: never publish this.
+sessions/
+
+# The converted NLLB weights, 597 MB. Rebuilt in one command from the README:
+#   ct2-transformers-converter --model facebook/nllb-200-distilled-600M \
+#       --output_dir models/nllb-ct2 --quantization int8_float16
+models/
+
+# Build leftovers and the frozen launcher, remade by `python launcher.py --build`.
+_build/
+*.exe
+*.spec
+
+# Test captures and sample audio.
+_ui_check/
+*.wav
+
+__pycache__/
+*.py[cod]
+launcher.log

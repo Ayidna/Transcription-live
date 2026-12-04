@@ -1,0 +1,581 @@
+# Changelog
+
+## 2026-12-04 — supprimer un cours depuis l'onglet, et un logo
+
+- **Un cours se supprime depuis l'onglet Transcriptions**, par un bouton
+  corbeille a cote de « Dossier ». Il part a la **corbeille de Windows**, pas
+  dans le vide : une suppression par erreur se rattrape. L'appel passe par
+  `SHFileOperationW` avec `FOF_ALLOWUNDO`.
+
+  *Piege rencontre* : la structure `SHFILEOPSTRUCTW` ne doit **pas** etre
+  empaquetee. Les trois dispositions ont ete essayees avant d'ecrire quoi que
+  ce soit — `_pack_ = 1` aligne mal les champs en 64 bits et l'appel part en
+  violation d'acces, tandis que la disposition normale rend 0 et le dossier
+  arrive bien dans la corbeille.
+
+  Deux garde-fous : le cours en cours de transcription ne peut pas etre
+  supprime sous la session qui ecrit dedans, et la demande de confirmation
+  annonce la corbeille plutot qu'une disparition. Apres coup, la vue se cale
+  sur le cours voisin au lieu de sauter au plus recent.
+
+- **Le programme a un logo.** Il n'en avait aucun et portait la plume de Tk.
+  L'image est recadree sur ses propres bords (la transparence du PNG donne la
+  boite exacte), centree sur un carre avec un peu d'air pour que les oreilles
+  ne touchent pas le bord, et gravee en `assets/logo.ico` aux sept tailles que
+  Windows reclame, de 16 a 256 px. `iconbitmap(default=...)` la pose sur la
+  fenetre **et** sur les fenetres filles — bandeau, reglages. Le build de
+  l'executable la reprend quand le fichier est la.
+
+- **Correction du meme jour : le logo ne s'affichait pas.** `iconbitmap` avait
+  ete appele avec le seul `default=`, ce qui n'habille pas la fenetre deja
+  ouverte — interroge avec `WM_GETICON`, la fenetre repondait **0** sur ses
+  trois emplacements et gardait l'icone de classe de Tk. Il faut nommer le
+  fichier **sans** `default=` pour cette fenetre, et **avec** pour les
+  suivantes. Mesure avant et apres :
+
+  | | SMALL | BIG | SMALL2 |
+  |---|---|---|---|
+  | `iconbitmap(default=)` seul | 0 | 0 | 0 |
+  | `iconbitmap(fichier)` | 0x12cd0d23 | 0x12cd0d23 | 0x12cd0d23 |
+
+  Deuxieme cause, independante : le processus n'avait **aucune identite**
+  declaree aupres du shell (`GetCurrentProcessExplicitAppUserModelID` rendait
+  0x80004005). Windows rangeait alors la fenetre sous son executable hote et
+  montrait l'icone de `pythonw.exe` — d'ou l'icone de fichier Python a cote de
+  la fenetre, quoi que porte celle-ci. `SetCurrentProcessExplicitAppUserModelID`
+  est maintenant appele avant toute fenetre.
+
+  `default=` ne descend pas non plus dans les fenetres filles (une fille
+  repondait 0 elle aussi), d'ou `widgets.apply_icon`, applique a la fenetre de
+  reglages. Le bandeau de sous-titres, lui, est sans bordure : il n'a ni barre
+  de titre ni entree dans la barre des taches, donc rien a habiller.
+
+- `test_ui.py` gagne une section [18] : 10 verifications, dont le parcours
+  complet de la suppression (protege, refuse, accepte) avec `messagebox`
+  remplace par un double, pour que la suite tourne sans boite de dialogue.
+  **177 OK.** Elle met un petit dossier de test a la corbeille a chaque
+  passage : c'est le seul moyen d'eprouver reellement l'appel systeme.
+
+## 2026-12-03 — la traduction cesse d'etre bridee par la quantification, onde sonore, texte immediat
+
+- **Le modele de traduction tourne en `float16` et non plus en `int8_float16`.**
+  Contre-intuitif : la quantification est censee accelerer. Mesure cote a cote
+  dans un meme processus, sur cette RTX 3070 Ti portable, c'est l'inverse —
+  dequantifier coute plus que le calcul etroit ne rapporte.
+
+  | plancher d'un brouillon | avec 21 jetons forces |
+  |---|---|
+  | `int8_float16` : 452 ms | 1178 ms |
+  | `float16` : **167 ms** | **909 ms** |
+
+  Les poids restent quantifies dans `model.bin`, donc rien ne change a la
+  sortie et il n'y a pas de reconversion a faire : seul le calcul change.
+  `test_translate.py` echouait (pire cas 726 ms, au-dela du cycle de 650 ms) ;
+  il passe. Le rapport **2,7x** est le chiffre a retenir : la valeur absolue
+  varie de 142 a 594 ms selon l'etat du GPU, et ne vaut rien sans un
+  `nvidia-smi` prealable.
+
+- **Le cout d'un brouillon suit une loi, maintenant documentee.**
+  Environ **167 ms + 35 ms par jeton deja affiche**. La longueur de la *source*
+  n'y change rien (321 ms a 3 mots, 478 ms a 32) et le nombre de faisceaux
+  presque rien (983 ms a 1, 1148 ms a 4). C'est le prefixe impose qui coute :
+  chaque image refait marcher le decodeur sur toute la traduction deja lue. La
+  consequence se voit a l'oeil — une phrase longue decroche de plus en plus,
+  les brouillons passant de 650 ms a 1,9 s d'intervalle.
+
+- **Tentative de prefixe glissant : annulee.** Garder six mots de prefixe et
+  rogner la source en proportion bornait bien le cout, mais la conversion
+  « mots francais → mots source » est trop grossiere : le modele retraduisait
+  le recouvrement. Resultat sur une phrase de 45 mots — des propositions
+  repetees, un « systeme de chaine » invente, et la fin de la phrase jamais
+  traduite. Pire que lent, donc retire. Le vrai correctif demande un alignement
+  source/cible, pas une regle de trois.
+
+- **Le niveau sonore est une onde, plus une barre.** `audio.Segmenter` ne
+  publiait qu'un RMS ; il garde desormais les 1024 derniers echantillons
+  (64 ms), ce qu'une forme d'onde exige. Le nouveau `widgets.Wave` les dessine
+  en 30 colonnes symetriques, avec un gain automatique a decroissance lente —
+  sans lui la parole, autour de 0,02 RMS sur une echelle qui va a 1,0, serait
+  une ligne plate. Un clic passe au **spectre** : fenetre de Hann, FFT reelle,
+  bandes espacees logarithmiquement. Silence, voix et musique se distinguent
+  enfin d'un coup d'oeil, et une entree morte ne ressemble plus a une barre
+  simplement eteinte.
+
+- **Le texte apparait des qu'il est decode, et monte depuis le fond.**
+  La vitesse d'ecriture passe de 5 a 10 sur 10 : 110 ms au lieu de 420. Ce que
+  le typewriter achetait en temps de lecture, un **fondu** le rend maintenant
+  sans rien retenir — Tk n'ayant pas d'opacite sur du texte, il interpole la
+  couleur depuis celle du fond sur 170 ms. Une rafale etalee sur plusieurs
+  images s'eclaircit d'un bloc plutot que par bandes, et le fondu est coupe au
+  droit du texte provisoire, dont la couleur d'arrivee n'est pas la meme.
+  Le bandeau d'ecran n'est pas touche.
+
+- `test_ui.py` gagne une section [17] : 12 verifications sur l'onde, le
+  spectre, le gain apres un pic, le fondu et la vitesse par defaut. 165 OK.
+
+- **Demarrer n'enregistre plus l'audio.** `audio.wav` n'est plus ecrit a cote
+  de la transcription : transcrire n'est pas une raison de garder sur disque
+  l'enregistrement d'un cours, d'un film ou d'une conversation. `RECORD_AUDIO`
+  dans `app.py` suffit a le reactiver, `Recorder` acceptant deja `None`.
+
+- **L'ecriture animee perd son bouton.** Elle est permanente, donc un
+  interrupteur toujours arme ne faisait que prendre de la place. La variable
+  reste en place comme commutateur interne.
+
+- **Valeurs par defaut, choisies a l'usage** : texte du bandeau **12 px**,
+  largeur **42 %**, opacite **70 %**, vitesse d'ecriture **2** sur 10. Cette
+  derniere revient sur l'apparition immediate reglee le meme jour : le fondu
+  absorbant deja la rafale, la revelation peut se permettre d'etre lente.
+  Un test de largeur du bandeau supposait l'ancien 76 % et comparait dans un
+  seul sens ; il teste maintenant les deux. 167 OK.
+
+## 2026-11-08 — la traduction continue au lieu de recommencer, onglet transcriptions
+
+- **Le décodeur reçoit la traduction déjà affichée et n'écrit que la suite.**
+  CTranslate2 accepte un *préfixe de sortie imposé* ; il ne contenait jusqu'ici
+  que le jeton de langue. Il porte maintenant le français déjà lu. Deux
+  conséquences : le modèle ne *peut plus* contredire l'écran — se contredire
+  cesse d'être quelque chose à détecter et à filtrer — et il n'a plus que
+  3 à 15 jetons à produire au lieu de la phrase entière.
+  Mesuré sur cinq phrases : pire latence **1101 ms → 465 ms**, premiers mots à
+  l'écran **+0,9 à +1,3 s** après le début de la phrase (jusqu'à +8,2 s avant),
+  une image toutes les 0,35 à 1,4 s, et **0 caractère repris** — contre 112
+  avec l'accord à trois brouillons, et 1880 avec le brouillon brut.
+  L'attente de confirmation disparaît donc complètement, elle n'a plus d'objet.
+  *Deux garde-fous, mesurés eux aussi* : l'affiché ne doit jamais devancer ce
+  qui a été dit, sans quoi le décodeur est forcé de défendre des mots qu'il a
+  inventés et part en boucle (« la fonction extérieure à la fonction
+  extérieur ») ; et un brouillon a deux faisceaux au lieu d'un, 84 ms de plus
+  pour un français nettement meilleur, abordable justement parce qu'il n'y a
+  que quelques jetons à décoder.
+- **Un brouillon en retard d'une phrase ne contamine plus la suivante.** Un
+  brouillon lancé avant la fin d'une phrase ne peut se terminer qu'après ;
+  il écrasait le texte publié, et la phrase suivante était forcée de continuer
+  la traduction de la précédente — le deuxième sous-titre s'ouvrait sur les
+  mots du premier. Visible dès la première mesure : « La dérivée d'une fonction
+  composite est un cas où vous deviez être prudent… ». Un brouillon porte
+  désormais le numéro de sa phrase et est jeté si elle est terminée.
+- **La transcription n'en souffre pas**, vérifié sur le même audio :
+  233 ms de moyenne par décodage avec la traduction activée.
+  *Au passage* : une série de mesures à 628–1242 ms n'était pas une
+  régression mais un processus de test précédent qui tenait encore le GPU à
+  100 %. Une mesure de latence sur cette machine ne vaut rien sans vérifier
+  d'abord que le GPU est libre — `nvidia-smi` le dit en une ligne.
+- **Onglet Transcriptions** (`archive.py`), à la place du bouton qui ouvrait
+  l'explorateur. Les cours sont listés du plus récent au plus ancien avec leur
+  nombre de phrases, relus dans la mise en page des volets — heure en gris,
+  original, traduction dessous, pinyin au-dessus du chinois — et non plus en
+  Markdown brut. Le champ de recherche traverse **tous** les cours, pas
+  seulement celui qui est ouvert, et ne garde que les phrases trouvées. Le
+  bouton « Dossier » reste là pour qui veut les fichiers. Les trois affichages
+  — volets, paroles, transcriptions — sont exclusifs : en ouvrir un referme
+  celui qui était là.
+- **`cours-live.exe` ne démarrait plus rien.** Il sortait en code 0 sans un
+  mot. Un journal d'erreur ajouté au lanceur (`COURS_LIVE_DEBUG=1` écrit
+  `launcher.log`) a donné la cause en une ligne : PyInstaller pointe
+  `TCL_LIBRARY` vers le dossier temporaire où il se déballe, l'app héritait de
+  la variable, et Tk mourait au démarrage sur « Can't find a usable init.tcl ».
+  Le lanceur retire maintenant du décor les variables que le paquet pose
+  (`TCL_LIBRARY`, `TK_LIBRARY`, `PYTHONHOME`, `PYTHONPATH`…) et rend aux
+  autres la valeur que PyInstaller avait mise de côté sous `<NOM>_ORIG`.
+  L'exe est reconstruit.
+- Tests : 153 vérifications dans `test_ui.py`, dont la lecture d'un
+  `transcription.md`, la recherche, l'exclusivité des trois affichages et le
+  brouillon en retard d'une phrase.
+
+## 2026-11-06 (4) — la traduction cesse de se réécrire
+
+- **Le volet de traduction empilait les images de l'animation.** Ce que l'on
+  prenait pour une hallucination du modèle — « t, sans vous étonner de vSi vous
+  êtes un vieil homme, vous devez aussi faire de moi un travail prudent, sans
+  vous étonner de voirSi vous êtes… » — était trois images successives de la
+  même phrase collées bout à bout. Reproduit sans charger le modèle.
+  *Cause* : la position d'écriture était gardée dans une chaîne d'index Tk, et
+  sa toute première utilisation la détruisait. `delete(index, "end")` pris en
+  début de ligne vide avale le saut de ligne de la ligne précédente ; la ligne
+  visée cesse d'exister, Tk rabat l'index périmé sur la fin du texte, et dès
+  lors le `delete` ne supprime plus rien tandis que l'`insert` ajoute à la
+  suite. Mesuré : après l'insertion du cartouche, `end = 4.0` et l'ancre
+  vaut `3.0` ; après le premier `delete`, `end = 3.0` et l'ancre ne désigne
+  plus rien. Deux **marques** Tk à gravité gauche remplacent les deux index.
+  Le volet transcription n'était pas touché parce que son ancre tombe en
+  milieu de ligne (`2.7`), où rien ne la détruit.
+- **Les brouillons de traduction ne sont plus publiés tels quels.** Un
+  sous-titre est illisible non parce qu'il arrive tard mais parce qu'il change
+  après qu'on l'a lu. Le texte à l'écran n'est donc plus que *prolongé* ; un
+  brouillon qui le contredit est ignoré jusqu'à ce que trois brouillons de
+  suite disent la même chose — à ce stade c'est l'avis réfléchi du modèle et
+  non du bruit, et la correction passe.
+  Mesuré sur cinq phrases et cinquante brouillons, en caractères repris d'une
+  image à la suivante : **1880 avant, 112 après — dix-sept fois moins**, et
+  49 des 113 mots de la traduction définitive sont affichés pendant que la
+  phrase se dit. Sur l'audio de `test_live.py`, le nombre de réécritures du
+  sous-titre tombe de 14 à 4 pour le même enregistrement, sans un seul recul
+  du texte déjà acquis.
+  *Deux pièges du modèle, mesurés eux aussi* : NLLB répond toujours une phrase
+  complète, donc un fragment revient arrondi d'une proposition et d'un point
+  que l'orateur n'a pas encore dits — cette ponctuation finale et le dernier
+  mot sont retirés ; et sous trois mots (six caractères en chinois) il n'y a
+  rien à traduire, 今天我们 (« aujourd'hui nous ») revenait en « Aujourd'hui,
+  nous sommes à la hauteur. », donc rien n'est demandé avant ce seuil.
+  Les politiques écartées, sur les mêmes brouillons : préfixe commun à deux
+  brouillons seulement, 1729 caractères ; prolongement sans correction
+  possible, 112 mais le texte se fige dès que le modèle révise son début
+  (33 mots montrés au lieu de 49) ; correction acceptée à deux, 249.
+- **Vue paroles : la colonne ne sursaute plus.** La saccade ne venait pas du
+  glissement mais de l'écriture. Les lignes vides sous la phrase en cours
+  étaient supprimées et réécrites à *chaque* image, et retirées pour de bon à
+  la fin de chaque phrase : le document raccourcissait d'un écran, Tk rabattait
+  le défilement sur ce qui restait, et la colonne faisait un bond de 141 à
+  220 px. Elles sont maintenant permanentes, et les blocs s'insèrent au-dessus
+  grâce à une troisième marque à gravité droite. Le pas d'une image est en
+  outre plafonné à 24 px, au lieu de 28 % de la distance restante — ce qui
+  faisait 110 px sur la première image après l'ouverture d'un bloc.
+  Mesuré, sur cinq phrases et 521 images : **pas maximal 220 px avant, 24 px
+  après, et zéro changement de sens** (il y en avait cinq à neuf).
+- Réglages du bandeau laissés tels quels, sur demande.
+- Tests : 121 vérifications dans `test_ui.py`, dont la nouvelle politique de
+  publication (prolongement, correction tenue, fragments trop courts) ;
+  `test_live.py --translate fr` sur audio réel, 0 recul, 15 décodages à
+  212 ms de moyenne.
+  *Au passage*, trois vérifications de la vue paroles désignaient des lignes
+  par leur numéro ; elles interrogent désormais l'étendue des étiquettes, ce
+  qui ne dépend plus de l'endroit où le bloc se trouve.
+
+## 2026-11-06 (3) — traduction pendant la phrase, pinyin, vue paroles, petite fenêtre
+
+- **La traduction n'attend plus la fin de la phrase.** Un brouillon est demandé à
+  chaque avancée de la transcription, dans son propre fil ; en clair ce sur quoi
+  deux brouillons successifs s'accordent, en gris la fin qui bouge encore — le
+  contrat déjà utilisé pour la transcription. À la fin de la phrase, une dernière
+  passe en faisceau remplace le brouillon, et c'est elle qui part dans le `.md`.
+  Mesuré sur un cours réel : **un brouillon toutes les 0,9 s**, version définitive
+  **0,1 à 0,5 s** après le point final, sans rien coûter à la transcription
+  (15 décodages, 200 ms de moyenne, avec comme sans traduction).
+  NLLB ne traduit pas en continu : chaque appel redécode toute la sortie. D'où le
+  fil séparé, qui ne garde qu'**un seul brouillon en attente** et jette ceux qu'il
+  n'a pas eu le temps de traiter, tandis que les phrases terminées passent par une
+  file où rien ne se perd.
+- **Traducteur sur CTranslate2** (le moteur de faster-whisper), via
+  `ct2-transformers-converter`. Une demi-phrase passe de 510 ms à **45–110 ms**,
+  une phrase entière de 1 540–2 380 ms à **200–650 ms** : c'est ce qui rend le
+  point précédent possible. Le chargement tombe aussi de 65 s à 17 s. Sans le
+  modèle converti, l'app retombe sur transformers.
+  *Deux pièges* : CTranslate2 cherche `cublas64_12.dll` sur le chemin de recherche
+  des DLL, donc `cuda_fix.enable()` qui n'était appelé que par `asr.py` doit l'être
+  ici aussi ; et un décodage glouton de demi-phrase émet `<unk>` et `</s>`, qui
+  sans `skip_special_tokens` s'écrivaient tels quels dans les sous-titres.
+- **Pinyin** au-dessus de toute ligne chinoise — transcription d'un cours chinois
+  comme traduction *vers* le chinois — dans la fenêtre, la vue paroles et le
+  bandeau. Les kana distinguent le japonais du chinois, qui s'écrivent tous deux
+  en caractères han, donc une phrase japonaise n'en reçoit pas. C'est une ligne à
+  part et non un vrai ruby : un widget texte Tk ne sait pas empiler deux textes.
+- **Vue paroles** (`lyrics.py`) : une colonne centrée, phrase en cours au tiers de
+  la hauteur en gros et en clair, précédentes qui remontent en s'estompant,
+  défilement glissé. Chip pour basculer ; les deux volets restent à un clic.
+  *Quatre obstacles de Tk, tous diagnostiqués à la mesure* : (1) le `-pady` d'un
+  widget texte n'est pas de l'espace défilable mais un encart qui **rogne** la zone
+  d'affichage — réglé à deux cinquièmes de la hauteur, il ne restait presque rien à
+  voir ; l'air sous la dernière phrase est fait de lignes vides ; (2) `dlineinfo`
+  répond `None` pour une ligne hors champ, ce qui est l'état normal juste après une
+  écriture, et abandonner là laissait la colonne vide ; (3) un index pris avant une
+  modification ne pointe plus au même endroit après, et `delete` jusqu'à `end`
+  avale le saut de ligne précédent — d'où un bloc collé à la fin du précédent, et
+  le passage à une **marque** Tk recréant son saut de ligne à chaque passe ;
+  (4) `count ypixels` est borné à la hauteur du widget, donc s'en servir pour
+  décider où placer le bloc rebouclait sur le défilement : la décision se prend
+  maintenant une fois par bloc, avec 40 px d'hystérésis.
+- **Petite fenêtre.** La limite passe de 880 × 480 à **340 × 220**. Sous 820 × 430
+  la carte de réglages laisse la place à une barre de quatre boutons ; sous 680 px
+  de large les deux volets s'empilent ; la vue paroles réduit sa taille de texte
+  pour qu'une phrase entière tienne. **Ctrl + molette** change la taille partout,
+  y compris quand les chips `A−` / `A+` sont masqués.
+- Le `.md` d'une phrase n'est plus écrit à sa fin mais quand sa traduction arrive,
+  avec un garde-fou de 6 s si le traducteur ne répond pas : sinon la ligne serait
+  enregistrée sans sa traduction.
+- Tests : `test_translate.py` (vitesse, propreté des sorties, trois langues
+  d'arrivée, fil en direct), `test_live.py --translate fr` qui chronomètre les
+  brouillons et les versions définitives, et trois sections de plus dans
+  `test_ui.py` — 75 vérifications au total.
+  *Au passage* : `test_live.py` lançait le son pendant le chargement du traducteur,
+  si bien que le fichier était fini avant que la boucle n'écoute. Zéro mise à jour
+  en direct, ce qui ressemblait à une régression de la transcription et n'était
+  qu'un défaut du test.
+
+## 2026-11-06 (2) — lanceur .exe, écriture animée, fond réactif, trois langues d'arrivée
+
+Le projet déménage : tout tient maintenant dans `Desktop\Live transcript`, les
+transcriptions comprises (`sessions/` est à côté de `app.py`).
+
+- **`cours-live.exe`** — un lanceur de 12 Mo à double-cliquer, construit par
+  `python launcher.py --build`. Il ouvre `app.py` avec le Python de ce PC, sans
+  fenêtre de console derrière. Ce n'est pas un paquet autonome : un vrai `.exe`
+  embarquant torch, CTranslate2 et les DLL CUDA pèserait 5 à 7 Go et serait à
+  reconstruire à chaque modification.
+  *Piège rencontré* : un exécutable PyInstaller en mode fenêtré n'a pas de
+  descripteurs standard valides, et `subprocess.Popen` les hérite tant qu'on ne
+  les nomme pas — sans `stdin/stdout/stderr=DEVNULL`, le lancement échouait en
+  silence sur « handle invalide ». La version console marchait, pas l'autre.
+- **Traduction vers le français, l'anglais ou le chinois.** NLLB-200 est un seul
+  modèle multilingue : changer de cible ne change que le token imposé au premier
+  pas de décodage, donc rien à recharger. Le titre du volet de droite suit la
+  langue choisie, et traduire une langue vers elle-même renvoie désormais une
+  chaîne vide (au lieu de recopier la phrase) — l'app prévient au démarrage.
+- **Écriture animée** (`widgets.Typewriter`). Whisper rend un paquet de plusieurs
+  mots tous les 650 ms ; affiché tel quel le texte arrive par blocs. Le paquet est
+  maintenant étalé lettre à lettre sur les quelques centaines de millisecondes
+  suivantes, à un rythme qui accélère avec le retard : le texte n'est jamais en
+  retard de plus que le délai réglé, quelle que soit la taille du paquet.
+  La reprise après correction est ancrée sur le **préfixe commun** de l'ancienne
+  et de la nouvelle cible : quand Whisper se ravise, seule la fin se réécrit,
+  jamais la phrase entière. Un curseur « Vitesse d'écriture » (1 à 10) et un chip
+  pour tout couper. La fenêtre et le bandeau sont peints par la même machine à
+  écrire, donc ils restent synchrones.
+- **Fond quadrillé réactif** (`widgets.SquareBg`), d'après l'effet demandé :
+  quadrillage de 48 px, case survolée allumée, une voisine sur deux qui flashe et
+  s'éteint en une demi-seconde, halo de 400 px qui suit le curseur. Huit pastilles
+  de couleur pour changer la teinte à chaud, **vert par défaut**.
+  *Trois obstacles de Tk* : (1) aucun canal alpha, donc chaque « opacité » est une
+  couleur mélangée au fond, et le halo est une pile d'ovales pleins gardés **sous**
+  les lignes du quadrillage — peints au-dessus ils l'effaçaient au lieu de le
+  faire briller ; (2) un canvas ne voit le pointeur que là où aucun enfant ne le
+  couvre, donc le halo mourait dès qu'il touchait une carte : la liaison `<Motion>`
+  est posée sur le toplevel, qui est dans les `bindtags` de tous ses descendants ;
+  (3) un `Frame` est opaque, donc toute la mise en page passe de `pack` à `place`
+  et les textes libres (titre, légendes, barre d'état) sont des éléments de canvas
+  et non des `Label`, sinon ils auraient peint un rectangle plein sur le quadrillage.
+- **Le bandeau se redimensionne à la souris**, comme une fenêtre : bords gauche et
+  droit pour la largeur, bord du haut ou du bas pour la taille du texte, coins pour
+  les deux. La hauteur appartient au texte — elle se cale sur ce qu'il y a à
+  afficher — donc tirer le bord du bas grossit le texte plutôt que d'ajouter du
+  vide. Le curseur change de forme sur chaque bord, et les réglages ouverts suivent
+  le geste en direct (`SubtitleOverlay.on_change`).
+- Renommages dans la rangée de chips pour qu'elle tienne sur une ligne, et repli
+  automatique du groupe de droite sur une seconde ligne quand la fenêtre est étroite.
+- Tests : quatre sections de plus dans `test_ui.py` (écriture animée, redimensionnement
+  à la souris, langues d'arrivée, fond quadrillé), 55 vérifications au total.
+
+## 2026-11-06 — bandeau réglable, transcription et traduction côte à côte
+
+Retours d'usage après les premiers tests : rien de cassé, mais le bandeau n'était pas
+réglable et la mise en page mélangeait les deux langues.
+
+- **Deux volets dans la fenêtre** : transcription à gauche, français à droite, chaque
+  phrase horodatée des deux côtés. Le volet droit n'apparaît que si la traduction est
+  active. La case « Texte original » disparaît, elle n'a plus d'objet — l'original est
+  toujours visible, dans son propre volet.
+  Le chip « Traduire en français » est verrouillé pendant une session : le traducteur
+  est chargé une fois au démarrage, le cocher en cours de route n'aurait rien traduit.
+- **Le bandeau a deux emplacements** — petite ligne grisée en haut, grande ligne claire
+  en bas — et trois modes : `Transcription`, `Traduction`, `Les deux`. En mode double,
+  on choisit laquelle des deux occupe la grande ligne.
+- **Fenêtre de réglages** (`SettingsWindow`, bouton ⚙ ou clic droit sur le bandeau) :
+  contenu, ligne principale, taille 14–56 px, largeur 30–100 %, opacité 30–100 %,
+  lignes max 1–4, position haut/bas, phrase précédente. Tout s'applique pendant qu'on
+  bouge le curseur, et les réglages survivent à une fermeture du bandeau.
+- **Le bandeau ne tremble plus** : sa hauteur ne peut que croître pendant qu'une phrase
+  se construit, et ne redescend qu'à la fin de la phrase. Avant, chaque mot ajouté ou
+  retiré pouvait la faire osciller d'une ligne.
+- **Texte rogné en bas du bandeau (bug)** : la hauteur réservait `linespace + 5` par
+  ligne, ce qui suffit pour `spacing1 + spacing3` mais pas pour les jambages du gras —
+  la dernière ligne était coupée en deux. Marge portée à 8 par ligne, plus 8 au total.
+  `test_ui.py` vérifie maintenant avec `dlineinfo` qu'aucune ligne ne déborde, à 18,
+  28, 40 et 52 px.
+- **Sliders redessinés** (`widgets.Slider`) : `tk.Scale` peint sa poignée avec la
+  couleur de fond du widget, donc sur un panneau sombre elle était invisible, et
+  `ttk.Scale` ignore les couleurs sous Windows. Ajout aussi de `widgets.Segmented`,
+  un groupe de pilules à choix unique.
+
+## 2026-11-05 (5) — japonais, sous-titres sur l'écran, interface refaite
+
+- **Japonais ajouté** (`ja`), sélectionnable et votable en `Auto` au même titre que
+  l'anglais et le chinois ; NLLB le traduit déjà (`jpn_Jpan`).
+  Trois corrections étaient nécessaires pour que ce soit lisible :
+  - `streaming._join` insérait une espace entre chaque token, et Whisper rend le
+    japonais token par token : `今日 は 微分 を 勉強 し ます`. La jonction ne met
+    plus d'espace dès qu'un des deux côtés est un caractère CJK, d'où
+    `今日は微分を勉強します`. Même règle pour le texte provisoire à l'écran et dans
+    le bandeau (`streaming.separator`).
+  - `tk.Text` en `wrap="word"` ne coupe **qu'aux espaces** : une phrase japonaise,
+    qui n'en a aucune, sortait tout droit du bandeau sans jamais revenir à la ligne.
+    Le wrap bascule maintenant sur `"char"` dès qu'il y a du CJK.
+  - Filtre anti-hallucination : ajout des formules de fin de vidéo que Whisper
+    invente en japonais (`ご視聴ありがとうございました`, `チャンネル登録を…`) et
+    extension du test de caractère répété, qui ne couvrait que le chinois.
+- **Sous-titres sur l'écran** ([overlay.py](overlay.py)) : bandeau sans cadre, toujours
+  au-dessus de tout, posé en bas de l'écran. Déplaçable à la souris, clic droit pour le
+  menu, Ctrl+molette pour la taille. Phrase précédente en petit grisé, phrase en cours
+  en clair avec sa queue provisoire en gris. Sous Windows les coins arrondis sont
+  réellement transparents (`-transparentcolor`), donc la vidéo se voit à travers.
+  La hauteur se cale sur le texte : un bandeau fixe laissait une bande noire morte
+  sous un sous-titre d'une ligne, pile sur l'image qu'on veut voir.
+- **La case « Mode direct » disparaît** : le direct est le seul mode. `_loop_blocks`
+  et `_handle`, qui décodaient une phrase entière d'un coup, sont supprimés.
+- **Interface refaite** dans le style de la feuille CSS fournie par l'utilisateur :
+  fond `#050507`, cartes arrondies, texte crème `#f3efe8`, dégradé orange→rose.
+  Tk ne sait dessiner ni coin arrondi, ni dégradé, ni ombre, et ttk ignore la plupart
+  des couleurs sur Windows ; [widgets.py](widgets.py) peint donc chaque contrôle sur
+  un Canvas — dégradé en colonnes de lignes 1 px, coins **creusés** en repeignant des
+  quartiers à la couleur du fond. D'où le `page` obligatoire sur chaque widget.
+  `ttk.Combobox` est remplacé par un `Select` en pilule à menu, qui garde la petite API
+  de la combobox (`["values"]`, `current()`, `get()`, `configure(state=…)`) pour ne pas
+  contaminer le reste du code.
+
+Trois bugs trouvés en test pendant cette refonte :
+
+- `Pill` stockait sa largeur dans `self._w` — qui est le **chemin Tcl interne** de tout
+  widget tkinter. Toute reconfiguration partait alors en `invalid command name "330"`.
+- `tk.Text.count(…, "ypixels")` est plafonné à la hauteur courante du widget : il
+  répondait « une ligne » quoi qu'il contienne, donc le bandeau ne pouvait jamais
+  grandir pour afficher ce qu'il mesurait. La hauteur est maintenant calculée avec les
+  métriques de police (`Font.measure` / `linespace`), sans interroger Tk.
+- `winfo_width()` est en retard d'un cycle sur `geometry()`, et `_resize` réécrivait
+  cette valeur périmée : le bandeau se figeait à 378 px au lieu de 1380. La largeur est
+  désormais mémorisée.
+- Ajout de `test_ui.py` : construit la vraie fenêtre, pilote le bandeau, vérifie la
+  jonction japonaise, le repli des longues phrases et la capture d'écran des deux.
+
+## 2026-11-05 (4) — mode direct : le texte s'écrit mot à mot
+
+Le mode par phrases attendait la fin de l'énoncé avant de décoder, donc le texte
+tombait en blocs — illisible pour un spectateur qui suit en direct.
+
+- **Nouveau mode direct (LocalAgreement-2)**, activé par défaut. La phrase en cours est
+  redécodée toutes les 650 ms ; un mot n'est **figé** que lorsque deux décodages
+  consécutifs sont d'accord sur lui, et l'audio correspondant est alors **retiré du
+  buffer**, ce qui rend tout retour en arrière structurellement impossible. Le reste
+  s'affiche en gris italique comme texte provisoire, révisable.
+  Référence : Macháček, Dabre & Bojar, *Turning Whisper into Real-Time Transcription
+  System*.
+  Mesuré sur audio réel : 7 à 9 mises à jour par phrase, **0 recul** du texte figé.
+- **Première version rejetée** : comparer seulement le nouveau suffixe laissait Whisper
+  re-décoder les mots déjà figés et les changer — observé en test, `Today we` devenant
+  `We will`. Le trim du buffer après chaque commit est la seule correction robuste.
+- **Texte final redécodé proprement** : les mots diffusés en direct viennent d'un
+  décodage greedy (`beam_size=1`) imposé par la vitesse, et sa qualité est inférieure.
+  En fin de phrase, l'énoncé complet est donc redécodé une fois en beam search et c'est
+  ce texte-là qui reste à l'écran et part dans le `.md`. Comparaison sur le même audio :
+  greedy `the The or defunctions times…` contre final
+  `the derivative of the UT function times…`.
+- **`large-v3-turbo` ajouté et présélectionné.** Mesures sur RTX 3070 Ti, par décodage :
+
+  | buffer | large-v3-turbo | large-v3 |
+  |---|---|---|
+  | 3 s | 227 ms | 5 593 ms |
+  | 8 s | 268 ms | 6 781 ms |
+  | 15 s | 291 ms | 7 362 ms |
+
+  turbo tient donc le cycle de 650 ms avec une large marge ; `large-v3` est hors course
+  pour le direct (mesure prise avec turbo encore en VRAM, ce qui l'a sans doute pénalisé,
+  mais l'ordre de grandeur est sans appel). Un avertissement s'affiche si le mode direct
+  est lancé avec un modèle trop lent, et le cycle s'auto-régule pour ne jamais empiler
+  les décodages.
+- **Garde-fou anti-hallucination** (`audio.has_speech`) : Whisper fabriquait des phrases
+  à partir du bruit de fond — `Here, I will introduce some represented...` apparaissait
+  avant le moindre son. Tout buffer trop proche du plancher de bruit mesuré n'est plus
+  envoyé au modèle.
+- `_repo()` interroge désormais `faster_whisper.utils._MODELS` au lieu de reconstruire le
+  nom du dépôt : `large-v3-turbo` vit chez `mobiuslabsgmbh`, pas chez `Systran`, et la
+  détection du cache vérifiait donc le mauvais dossier.
+- Ajout de `test_live.py` : rejoue un son, espionne chaque mise à jour de l'écran et
+  échoue si le texte figé recule.
+
+## 2026-11-05 (3) — bug fix : horodatages faux + coupures de phrases
+
+Analyse d'une vraie session de cours (6 min, conférence en anglais sur l'ingénierie
+hydraulique) qui a révélé trois défauts.
+
+- **Horodatages dupliqués (bug)** : dans `Segmenter._close`, la branche `keep_tail`
+  réassignait `self._t0` pour le segment *suivant* **avant** le `return Utterance(...,
+  start=self._t0)`. Tout segment fermé par flush forcé était donc horodaté avec sa propre
+  fin, d'où 6 paires de timestamps identiques dans la session analysée (`00:00:22` deux
+  fois, `00:00:49` deux fois…) et un premier segment annoncé à 22 s alors qu'il commençait
+  à 8 s. Le début est maintenant capturé avant toute réassignation.
+  Vérifié : sur 50 s de parole continue, `start` 0,03 s puis 19,70 s — croissants et
+  distincts, là où l'ancien code renvoyait deux fois 19,70.
+- **Coupures en milieu de mot** : le flush forcé à 14 s tranchait les phrases, et Whisper
+  dupliquait ou inventait du texte à la jointure — `and hydrop-` / `The hydropower…`,
+  `books on water…` / `water conservancy…`, `Lao Tzu that` / `that torsion follows nature`,
+  et une date fausse (`It was founded in 2005.` juste avant `In 456 BC`).
+  `max_speech_s` passe de 14 s à **20 s**, en restant sous la fenêtre native de 30 s de
+  Whisper.
+- **Fragments d'une énumération** : l'orateur marquant des pauses en énumérant, un silence
+  de 650 ms découpait chaque terme en segment d'un mot, que Whisper transcrivait sans
+  contexte — `Impartments!`, `Kenners?`, `Redverse.` pour *embankments, canals, reservoirs*.
+  `silence_ms` passe de 650 ms à **900 ms** (latence de fin de phrase +250 ms).
+
+Limite connue, non corrigée : le vocabulaire propre au domaine reste approximatif
+(`Water Consumency` pour *Conservancy*, `Zhengguo Cannon` pour *Canal*, `geomagraphy`).
+Cela demanderait un glossaire de cours passé en `initial_prompt` statique.
+
+## 2026-11-05 (2) — bug fix : blocage au démarrage
+
+Deux symptômes, une seule cause : `_run()` chargeait le modèle **avant** d'ouvrir la
+capture audio. Avec `large-v3` pas encore téléchargé, le thread restait bloqué des
+minutes dans `WhisperModel(...)`, donc (a) rien n'était capté puisque le `Recorder`
+n'existait pas encore, et (b) « Arrêter » ne répondait pas : `stop()` appelait
+`recorder.stop()` sur `None` et le worker bloqué ne voyait jamais le flag d'arrêt, donc
+`_finish()` n'était jamais appelé et le bouton restait figé.
+Constaté sur la session `2026-11-05_11h59` : `transcription.md` réduit à son en-tête et
+**aucun** `audio.wav`.
+
+- **La capture démarre maintenant en premier**, avant le chargement du modèle. L'audio
+  s'accumule dans la queue pendant le chargement et est transcrit dès que le modèle est
+  prêt : plus rien n'est perdu. Vérifié : 185 Ko de WAV écrits dans les 6 premières
+  secondes, modèle encore en cours de chargement.
+- `stop()` garantit le retour à l'état arrêté via un `after(1500, …)` de secours, même
+  si le worker est bloqué dans un chargement non interruptible. Vérifié : arrêt en 0,2 s.
+- Vérification du flag d'arrêt après chaque étape longue, pour ne pas enchaîner sur
+  l'écoute quand l'utilisateur a déjà arrêté.
+- Le sélecteur de modèle indique désormais ce qui est **téléchargé** (`✓`) ou **à
+  télécharger** (`⤓ 3.1 Go`), et présélectionne le meilleur modèle déjà en cache — la
+  situation qui a causé le blocage ne peut plus passer inaperçue.
+  La détection ignore les blobs `*.incomplete` orphelins (un run interrompu en laisse,
+  sans que `model.bin` soit pour autant incomplet).
+- **Suppression du `initial_prompt` glissant** : Whisper recrachait le contexte dans sa
+  sortie, un segment commençant par la répétition du précédent. `condition_on_previous_text`
+  reste à `False`.
+- Ajout de `test_startstop.py` : pilote la vraie fenêtre sans intervention humaine
+  (démarrage, lecture d'un son pendant le chargement, arrêt) et vérifie les deux
+  régressions.
+
+## 2026-11-05 — capture du son système + mode transcription seule
+
+- **Fix capture du son système** : le backend sounddevice ne pouvait pas faire de
+  loopback WASAPI (son PortAudio 19.7-devel n'accepte pas `WasapiSettings(loopback=…)`,
+  la PR amont n'est pas intégrée). Couche audio réécrite sur **soundcard**, qui expose
+  le loopback nativement et resample vers 16 kHz lui-même — le resampler maison
+  (boxcar + interpolation) n'est donc plus nécessaire.
+  Capture validée de bout en bout : son joué sur les haut-parleurs → recapturé →
+  transcrit (voir `test_loopback.py`).
+- Passage d'un callback PortAudio à un thread de polling `record(numframes)`, avec
+  remontée des erreurs d'ouverture du périphérique au thread appelant (`_ready`).
+- Nouvelle case **« Traduire en français »**, décochée par défaut : en transcription
+  seule, NLLB n'est pas chargé du tout (démarrage plus rapide, ~1,3 Go de VRAM en
+  moins). Le texte original devient alors le texte principal, sans doublon à l'écran
+  ni dans le `.md`.
+- La **sortie système est pré-sélectionnée** au lancement, et la langue par défaut
+  passe à **Anglais** (la détection auto se trompait sur des extraits courts : un
+  audio anglais était détecté `fr` par le modèle `small`).
+- Ajout de `test_loopback.py` : joue un WAV, le recapture en loopback, le transcrit.
+
+## 2026-09-27 — version initiale
+
+- Capture audio micro **et** son système (WASAPI loopback) via sounddevice, downmix
+  mono + resampling 16 kHz maison (boxcar + interpolation linéaire).
+- VAD par énergie adaptative : estimation du bruit ambiant pendant les silences,
+  hystérésis on/off, pré-roll 300 ms, flush forcé à 14 s avec report de la queue
+  pour ne pas couper un mot.
+- Transcription faster-whisper (`large-v3` par défaut, CUDA float16), verrouillage
+  de la langue par vote sur les 3 premiers segments en mode auto, prompt glissant
+  de 220 caractères pour la continuité du vocabulaire technique.
+- Filtre anti-hallucination : phrases parasites connues de Whisper, répétitions de
+  tokens, caractères répétés en chinois.
+- Traduction locale NLLB-200-distilled-600M (zh/en → fr), fp16, beam 4.
+- Interface tkinter sombre : VU-mètre, indicateur de parole, langue détectée,
+  latence par segment, zoom texte, toujours-au-premier-plan, affichage de
+  l'original optionnel.
+- Écriture incrémentale de `transcription.md` à chaque phrase (résistant au crash)
+  et enregistrement `audio.wav` continu.
+- `cuda_fix.py` : expose les DLL cuDNN/cuBLAS CUDA 12 à CTranslate2, en donnant la
+  priorité aux wheels `nvidia-*-cu12` sur les libs CUDA 13 embarquées par torch.

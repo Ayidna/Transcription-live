@@ -1,0 +1,15 @@
+faster-whisper>=1.1.0
+soundcard>=0.4.3
+transformers>=4.38
+sentencepiece
+numpy
+# Pinyin above Chinese lines. Without it the app runs, minus the pinyin.
+pypinyin
+# ctranslate2 arrives with faster-whisper; the translator uses it too,
+# three to four times faster than transformers. Build its model once:
+#   ct2-transformers-converter --model facebook/nllb-200-distilled-600M \
+#       --output_dir models/nllb-ct2 --quantization int8_float16
+# CUDA 12 runtime libs required by CTranslate2 on Windows.
+# Needed even when torch ships CUDA 13, since CTranslate2 links against cu12.
+nvidia-cublas-cu12
+nvidia-cudnn-cu12>=9.1
