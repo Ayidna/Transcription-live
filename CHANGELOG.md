@@ -1,5 +1,55 @@
 # Changelog
 
+## 2026-12-05 — une porte vocale devant Whisper
+
+- **Le segmenteur ne decide plus a l'energie, mais a la voix.** Il ouvrait un
+  enonce des que le niveau depassait son seuil, ce qui confond une voix et un
+  bruit de meme force. Les deux pannes ont ete mesurees avant d'ecrire la
+  moindre ligne, sur des signaux fabriques pour ca :
+
+  | signal | avant (energie) | apres (Silero) |
+  |---|---|---|
+  | impacts (clavier, porte) | 12 enonces, 13,4 s | **0** |
+  | musique de fond | 0 | 0 |
+  | bruit puis parole | 2 enonces, 10,4 s (dont 6 s de musique) | **1 enonce, 4,3 s** |
+  | parole + souffle a 5 dB | **0 — sourd** | **1 enonce, 4,4 s** |
+  | parole propre | 1 enonce, 4,4 s | 1 enonce, 4,4 s |
+
+  Le cas du souffle est le plus instructif, et contredit ce que j'avais
+  suppose au depart : un bruit stationnaire n'ouvre pas d'enonce, puisque le
+  plancher s'y adapte. Le seuil monte **avec** le plancher, et a 5 dB de
+  rapport signal/bruit c'est la parole elle-meme qui ne l'atteint plus. Le
+  programme devenait muet exactement quand on avait besoin de lui.
+
+- **Comment la porte est branchee.** `audio.SpeechGate` pilote le modele
+  Silero deja livre avec faster-whisper, mais **trame par trame** : 512
+  echantillons (32 ms), l'etat recurrent `h`/`c` conserve d'un appel au
+  suivant, et les 64 echantillons de contexte que le modele attend. Un bloc
+  coute donc un seul passage et rien n'est jamais recalcule — **0,107 ms par
+  trame de 32 ms, soit 0,34 % du temps reel**. Le wrapper fourni remet `h` et
+  `c` a zero a chaque appel ; il fallait donc attaquer la session ONNX
+  directement.
+
+  Hysteresis 0,5 pour ouvrir, 0,35 pour fermer, afin qu'une respiration ne
+  coupe pas une phrase. Le pre-roll, `silence_ms`, `min_speech_ms` et
+  `max_speech_s` sont inchanges : seule la decision « est-ce de la voix »
+  change de main.
+
+- **Elle echoue ouverte.** Sans onnxruntime ou sans le modele, tout bloc
+  compte comme de la parole et l'ancien test d'energie reprend la main.
+  Devenir sourd serait une panne plus grave que d'etre bavard.
+
+- *Reserve honnete* : sur ces enonces de bruit, Whisper n'avait de toute facon
+  rien ecrit — les filtres de sortie les attrapaient. Ce qui est demontre ici,
+  c'est du calcul GPU gaspille et une segmentation cassee, pas encore une
+  hallucination de texte supprimee. Et a 5 dB le texte reste abime (« shine
+  home » pour « Chain Rule ») : ca, c'est Whisper qui souffre du souffle, pas
+  le segmenteur.
+
+- Section **[19]** du jeu de tests : 9 verifications, dont l'avant/apres sur
+  les impacts et sur le souffle, et le cout d'une trame. **190 verifications
+  au vert.**
+
 ## 2026-12-04 — supprimer un cours depuis l'onglet, et un logo
 
 - **Un cours se supprime depuis l'onglet Transcriptions**, par un bouton

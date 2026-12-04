@@ -1124,5 +1124,86 @@ if os.name == "nt":
 
 ui.destroy()
 
+print("")
+print("[19] la porte vocale")
+import audio as au_mod  # noqa: E402
+
+_SR, _BLK = 16000, 512
+_rng = _np.random.default_rng(11)
+
+
+def _feed(sig, gate=True):
+    """Run the real segmenter over a signal; answer the utterances."""
+    seg = au_mod.Segmenter()
+    if not gate:
+        seg.gate.ready = False
+    out, t = [], 0.0
+    for i in range(0, len(sig) - _BLK, _BLK):
+        out.extend(seg.push(sig[i:i + _BLK], t) or [])
+        t += _BLK / _SR
+    return out
+
+
+_gate = au_mod.SpeechGate()
+check("Silero est charge", _gate.ready)
+
+# One frame must cost far less than the 32 ms it covers, or the gate would
+# eat the very latency it is there to protect.
+_blk = _np.zeros(_BLK, dtype=_np.float32)
+for _ in range(20):
+    _gate.push(_blk)
+_t0 = _time.perf_counter()
+for _ in range(100):
+    _gate.push(_blk)
+_per = (_time.perf_counter() - _t0) / 100 * 1000
+check("et une trame coute une misere", _per < 5.0, "%.3f ms" % _per)
+
+# Impacts: short loud transients on a quiet floor. The energy test opened
+# twelve utterances on this signal; the gate must open none.
+_imp = _rng.normal(0, 0.0015, 14 * _SR).astype(_np.float32)
+for _st in range(int(0.4 * _SR), 14 * _SR - 2000, int(1.1 * _SR)):
+    _d = int(0.07 * _SR)
+    _env = _np.exp(-_np.linspace(0, 9, _d)).astype(_np.float32)
+    _imp[_st:_st + _d] += (_rng.normal(0, 0.25, _d) * _env).astype(_np.float32)
+_before = _feed(_imp, gate=False)
+_after = _feed(_imp, gate=True)
+check("l-energie seule se fait avoir par les impacts", len(_before) >= 5,
+      "%d enonces" % len(_before))
+check("la porte les refuse tous", len(_after) == 0,
+      "%d enonces" % len(_after))
+
+# Real speech must still pass, in the clear and under a hiss loud enough to
+# have made the energy test deaf.
+_wav = "test_en.wav"  # the suite chdirs to the project
+if os.path.exists(_wav):
+    import wave as _wave
+
+    with _wave.open(_wav, "rb") as _f:
+        _ch = _f.getnchannels()
+        _raw = (_np.frombuffer(_f.readframes(_f.getnframes()), dtype=_np.int16)
+                .astype(_np.float32) / 32768)
+    _sp = (_raw.reshape(-1, _ch).mean(axis=1) if _ch > 1 else _raw)[: 13 * _SR]
+    _got = _feed(_sp, gate=True)
+    _secs = sum(len(u.audio) for u in _got) / _SR
+    check("la parole propre passe", len(_got) >= 1 and _secs > 2.0,
+          "%d enonce(s), %.1f s" % (len(_got), _secs))
+
+    _h = _rng.normal(0, 1, _sp.size).astype(_np.float32)
+    _h *= (_np.sqrt((_sp ** 2).mean()) / _np.sqrt((_h ** 2).mean())
+           / (10 ** (5 / 20)))
+    _noisy = (_sp + _h).astype(_np.float32)
+    _deaf = _feed(_noisy, gate=False)
+    _heard = _feed(_noisy, gate=True)
+    check("l-energie seule devient sourde sous le souffle", len(_deaf) == 0,
+          "%d enonce(s)" % len(_deaf))
+    check("la porte entend quand meme", len(_heard) >= 1,
+          "%d enonce(s), %.1f s"
+          % (len(_heard), sum(len(u.audio) for u in _heard) / _SR))
+
+# Without onnxruntime the app must stay usable, never go silent.
+_g2 = au_mod.SpeechGate()
+_g2.ready = False
+check("sans Silero la porte laisse tout passer", _g2.push(_blk) is True)
+
 print("\nVERDICT :", "UI OK" if not failures else f"ECHECS -> {failures}")
 sys.exit(1 if failures else 0)

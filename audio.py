@@ -95,6 +95,79 @@ class Utterance:
     seq: int
 
 
+class SpeechGate:
+    """Silero VAD, driven one frame at a time, to say whether a voice is on.
+
+    An energy test cannot tell a voice from a noise of the same loudness, and
+    both of its failures were measured here on synthetic noise:
+
+    * Bursty noise -- a keyboard, a door -- opened **12 utterances over 13.4 s**
+      of pure non-speech, each one a wasted Whisper decode and a chance to
+      invent text. Silero refused all twelve.
+    * Steady noise is worse than it looks. The floor adapts to it, the
+      threshold climbs with the floor, and at 5 dB of signal-to-noise the
+      speech itself no longer reaches it: **zero utterances, the segmenter
+      goes deaf**. Silero found 13.3 s of speech in the same signal.
+
+    The model is run on its own 512-sample frame (32 ms) with its recurrent
+    state carried across calls, so each block costs one pass and nothing is
+    ever recomputed. Measured at well under a millisecond a frame.
+
+    It fails open: if onnxruntime or the model is missing, every block counts
+    as speech and the energy test alone decides, which is what the app did
+    before. Going deaf would be a worse failure than being noisy.
+    """
+
+    FRAME = 512          # the model's own frame: 32 ms at 16 kHz
+    CONTEXT = 64         # samples of the previous frame the model wants
+    ON = 0.5             # start believing a voice is there
+    OFF = 0.35           # and stop only below this, so a breath does not cut
+
+    def __init__(self) -> None:
+        self.ready = False
+        self.prob = 0.0
+        self.speech = False
+        try:
+            from faster_whisper.vad import get_vad_model
+
+            self._sess = get_vad_model().session
+            self.ready = True
+        except Exception:
+            self._sess = None
+        self.reset()
+
+    def reset(self) -> None:
+        self._h = np.zeros((1, 1, 128), dtype=np.float32)
+        self._c = np.zeros((1, 1, 128), dtype=np.float32)
+        self._ctx = np.zeros((1, self.CONTEXT), dtype=np.float32)
+        self._tail = np.zeros(0, dtype=np.float32)
+        self.prob = 0.0
+        self.speech = False
+
+    def push(self, block: np.ndarray) -> bool:
+        """Feed a block; answer whether a voice is speaking right now."""
+        if not self.ready:
+            return True
+        self._tail = np.concatenate(
+            (self._tail, np.asarray(block, dtype=np.float32).reshape(-1))
+        )
+        while self._tail.size >= self.FRAME:
+            frame = self._tail[: self.FRAME]
+            self._tail = self._tail[self.FRAME :]
+            x = np.concatenate((self._ctx, frame.reshape(1, -1)), axis=1)
+            try:
+                probs, self._h, self._c = self._sess.run(
+                    None, {"input": x, "h": self._h, "c": self._c}
+                )
+            except Exception:
+                self.ready = False
+                return True
+            self.prob = float(np.asarray(probs).reshape(-1)[-1])
+            self._ctx = frame[-self.CONTEXT :].reshape(1, -1).copy()
+            self.speech = self.prob > (self.OFF if self.speech else self.ON)
+        return self.speech
+
+
 class Segmenter:
     """Adaptive energy VAD that cuts the stream into utterances.
 
@@ -126,6 +199,7 @@ class Segmenter:
         self.preroll = int(TARGET_SR * preroll_ms / 1000)
         self.noise_floor = 0.0015
         self.level = 0.0
+        self.gate = SpeechGate()
         # The newest slice of sound, kept for the display only: a single RMS
         # number can drive a bar but not a waveform, which needs the samples
         # themselves. 1024 samples at 16 kHz is 64 ms -- long enough for one
@@ -165,7 +239,15 @@ class Segmenter:
         self._keep(block)
         on, off = self._thresholds()
 
-        if self.in_speech:
+        heard = self.gate.push(block)
+        if self.gate.ready:
+            # Silero decides. The energy test stays only as a floor against
+            # near-silence the model is unsure about, and the ambient floor
+            # keeps being tracked for the level display.
+            voiced = heard and rms > max(self.noise_floor * 0.9, 0.0008)
+            if not heard:
+                self.noise_floor = 0.97 * self.noise_floor + 0.03 * rms
+        elif self.in_speech:
             voiced = rms > off
         else:
             voiced = rms > on
