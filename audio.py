@@ -169,7 +169,10 @@ class SpeechGate:
 
 
 class Segmenter:
-    """Adaptive energy VAD that cuts the stream into utterances.
+    """Cuts the stream into utterances, on Silero's verdict.
+
+    The voice/no-voice call is made by `SpeechGate`; the energy test
+    survives only as a fallback when Silero cannot be loaded.
 
     Keeps a short pre-roll so the first phoneme is never clipped, closes an
     utterance after `silence_ms` of quiet, and force-flushes long monologues

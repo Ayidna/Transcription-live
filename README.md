@@ -6,6 +6,10 @@ phrase est prononcée, pinyin au-dessus du chinois, et un affichage en colonne
 centrée à la manière des paroles d'un lecteur de musique.
 100 % local (aucune donnée n'est envoyée sur Internet), GPU NVIDIA.
 
+> **[ARCHITECTURE.md](ARCHITECTURE.md)** explique en détail comment les
+> modèles et les modules fonctionnent, avec des schémas et les mesures qui
+> ont dicté chaque choix.
+
 ## Lancer
 
 Double-clic sur **`cours-live.exe`**, ou :
@@ -285,6 +289,9 @@ Chaque session crée `sessions/AAAA-MM-JJ_HHhMM/` :
 Le `.md` est écrit à chaque phrase : même si l'app plante ou que la batterie lâche, rien n'est perdu.
 
 ## Fonctionnement
+
+Pour le détail — schémas, définitions, avantages et limites de chaque
+module — voir **[ARCHITECTURE.md](ARCHITECTURE.md)**.
 
 ```
 micro / loopback ─► VAD énergie ─► Whisper turbo ─┬─► LocalAgreement-2 ─► écran + overlay
