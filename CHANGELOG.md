@@ -1,5 +1,43 @@
 # Changelog
 
+## 2026-12-06 (9) — la valeur de la rétention n'est pas départageable sur ce code
+
+- **Le classement de `keep_s` était lu sur la mauvaise statistique.** Trois jeux
+  de mesures donnaient trois classements contradictoires de la plage 1–4 s. La
+  cause n'était pas le nombre d'essais : la médiane agrégée, seule chose que
+  `bench.py compare` sait lire, mélange la difficulté de l'extrait et l'effet de
+  la variante — et la difficulté domine largement (de 0 % à 52 % d'un extrait à
+  l'autre, quand la rétention en déplace 5). Nouvelle sous-commande
+  **`bench.py paired`** : médiane par extrait, puis Wilcoxon apparié *entre
+  extraits*, avec l'estimé de Hodges-Lehmann. L'unité indépendante est
+  l'extrait, pas le rejeu ; huit reprises du même audio ne sont pas huit
+  observations.
+- **Jeu d'épreuve élargi** à 20 extraits tirés de 18 enregistrements de séance
+  différents, contre 8 venant de 6, dont un dominait la moyenne.
+- **Ce qui est établi** (960 rejeux) : la rétention bat son absence — cinq
+  comparaisons, même sens, 15 à 16 extraits sur 20 plus bas, p de 0,007 à
+  0,079 ; mots repris de 39 % à ~23 % ; latence d'affichage inchangée. Le coût
+  est monotone : **+1 s de tampon et +9 ms de décodage par seconde de
+  rétention**.
+- **Ce qui ne l'est pas** : la plage 1–6 s. Le rang de 2 s s'inverse selon
+  l'échantillon. Fixer 2 s au §13 était lire du bruit.
+- **Détecteur de double figement corrigé.** Il comptait 47 doubles à rétention
+  nulle, là où le mécanisme qu'il surveille ne peut pas s'exécuter : il
+  comparait des bornes issues de tampons différents, alors qu'un mot figé
+  conserve les horodatages du tampon où il a été décodé et que chaque rognage
+  déplace cette origine. `replay` convertit maintenant les bornes au cycle même.
+  Résultat : **0 double à rétention nulle**, et des doubles à toutes les valeurs
+  non nulles.
+- **Le figement en double est un vrai défaut, mesuré.** 51 rejeux sur 200 en
+  contiennent un. Apparié par extrait, un rejeu qui en contient un mesure
+  **+4,38 points** (p = 0,0017), soit le coût mécanique de l'insertion
+  elle-même. La distorsion injectée est donc de 0 à 4 points, sans tendance,
+  dans la plage même qu'il s'agissait de classer : **la valeur ne peut pas être
+  arrêtée avant correction**. Cause et pistes dans `RESEARCH.md` §14.
+- **Rétention explicite dans chaque variante du harnais.** `KEEP` valant
+  désormais 2.0, les variantes AlignAtt en héritaient silencieusement et ne
+  mesuraient plus « AlignAtt tel qu'il est publié ».
+
 ## 2026-12-05 (8) — figer un mot n'oblige pas à oublier son audio
 
 - **La politique d'affichage gardait deux décisions dans la même main.**

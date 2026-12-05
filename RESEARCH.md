@@ -517,3 +517,121 @@ décodage croît avec la longueur de l'entrée ; ce n'est pas le cas d'un encode
    par `max_speech_s = 20 s`, soit environ +520 ms de décodage dans le pire cas,
    ce qui dépasserait le cycle. C'est donc un arbitrage à mesurer, pas une
    évidence.
+
+*(Les points 1 et 2 ci-dessus sont périmés : voir §14. Le seuil a été mesuré
+sans pouvoir être départagé, et le double figement n'est pas un risque mais un
+défaut observé.)*
+
+## 14. Ce que la rétention achète, et le défaut qu'elle introduit (6 décembre 2026)
+
+Le §13 fixait `keep_s = 2.0` et laissait deux questions ouvertes : la valeur
+au-delà de 2 s, et un risque de double figement jugé contenu. Les deux points
+sont périmés. **Le premier n'a pas de réponse dans ces données, et le second
+n'est pas un risque : c'est un défaut mesuré.**
+
+### Pourquoi les trois premiers balayages se contredisaient
+
+Trois jeux de mesures existaient : le mien sur 8 extraits, celui de la session
+`main` sur les mêmes 8, et rien d'autre. Ils donnaient trois classements
+différents de la plage 1–4 s, non monotones et en sens contraires. La cause
+n'était pas le nombre d'essais.
+
+La médiane agrégée, qui est ce que `bench.py compare` sait lire, **mélange la
+difficulté de l'extrait et l'effet de la variante**. Or la difficulté domine
+largement : d'un extrait à l'autre l'écart au décodage hors-ligne va de 0 % à
+52 %, quand la rétention en déplace 5. Un classement lu là-dessus dépend de
+quels extraits sont tombés dans l'échantillon.
+
+La comparaison appariée annule cette difficulté : chaque variante rencontre
+chaque extrait, et c'est la différence par extrait qui est testée.
+L'**unité indépendante est l'extrait, pas le rejeu** — huit reprises du même
+audio ne sont pas huit observations, les traiter comme telles resserrerait
+l'intervalle en prétendant des preuves qui n'existent pas. D'où
+`bench.py paired` : médiane par extrait, puis Wilcoxon apparié entre extraits,
+avec l'estimé de Hodges-Lehmann pour la taille de l'effet.
+
+Appliquée à mes propres 8 extraits, elle donnait déjà la réponse : rétention
+contre absence, 8 extraits sur 8 plus bas, p = 0,008 ; entre 1 et 4 s, tous les
+p ≥ 0,19 avec trois ex aequo sur cinq comparaisons. **Fixer 2 s sur ces
+chiffres était lire du bruit**, et la médiane agrégée l'avait caché.
+
+### Le jeu d'épreuve élargi
+
+20 extraits de 10 s tirés de 18 enregistrements de séance différents (contre 8
+venant de 6), plus les deux témoins, 8 essais entrelacés, 960 rejeux. Les
+comptes de jetons distincts sont homogènes (21 à 36), là où l'ancien jeu avait
+un extrait qui dominait la moyenne.
+
+| `keep_s` | écart hors-ligne | mots repris | affichage p50 | tampon max | décodage p50 |
+|---|---|---|---|---|---|
+| 0 s | 16,3 % | 39,4 % | 1,04 s | 3,67 s | 344 ms |
+| 1 s | 11,2 % | 25,4 % | 0,99 s | 4,60 s | 353 ms |
+| 2 s | 14,1 % | 23,4 % | 0,93 s | 5,14 s | 362 ms |
+| 3 s | 10,5 % | 22,9 % | 0,96 s | 6,14 s | 373 ms |
+| 4 s | 7,8 % | 24,5 % | 0,96 s | 7,04 s | 378 ms |
+| 6 s | 9,4 % | 20,6 % | 1,01 s | 8,54 s | 396 ms |
+
+**Ce qui est établi.** La rétention bat son absence : cinq comparaisons, même
+sens, 15 à 16 extraits sur 20 plus bas, p de 0,007 à 0,079 ; et les mots repris
+passent de 39 % à environ 23 %, à latence d'affichage inchangée. Le coût est
+monotone et sans exception : **+1 s de tampon et +9 ms de décodage par seconde
+de rétention**.
+
+**Ce qui ne l'est pas.** La plage 1–6 s. Une seule paire survit à la correction
+pour quinze comparaisons, et elle est isolée dans un motif non monotone.
+Surtout, le rang de 2 s change selon l'échantillon : meilleur de tous sur les 8
+extraits, au-dessus de ses deux voisins sur les 20. Un classement qui s'inverse
+avec l'échantillon n'est pas un classement.
+
+### Le défaut : un mot sur quatre extraits est figé deux fois
+
+Le détecteur de doubles écrit par la session `main` comptait 47 doubles à
+rétention nulle — là où le mécanisme qu'il surveille **ne peut pas s'exécuter**.
+Cause : il comparait `c.start < a.end` alors qu'un mot figé conserve les
+horodatages **du tampon dans lequel il a été décodé**, et chaque rognage déplace
+l'origine de ce tampon. Sur un extrait de dix secondes les horodatages de
+`state.committed` redescendent six fois à zéro. `Tracker.observe` connaissait
+l'invariant et ajoutait `abs_off` ; le détecteur, non. Corrigé dans `replay`,
+qui convertit les bornes au cycle même — seul endroit où l'origine existe
+encore.
+
+Le détecteur corrigé donne **0 double à rétention nulle**, comme il le doit, et
+des doubles à **toutes** les valeurs non nulles, sans tendance : 18, 9, 7, 11,
+13 sur 40 rejeux pour 1, 2, 3, 4 et 6 s. Visible en clair dans le texte figé :
+« A series of hydraulic **projects projects** ».
+
+**La cause est structurelle, pas de la malchance.** Le rognage vaut
+`end - keep_s`, donc la frontière de rétention tombe *par construction* sur une
+fin de mot. La trace le montre : `resources.[1,60-2,00]`, `economic[1,40-2,00]`,
+`development.[1,44-1,98]` pour un seuil à 2,02. Whisper déplace ses frontières
+de quelques dizaines de millisecondes entre deux décodages, soit l'ordre de
+grandeur des 20 ms de jeu. Le test est donc un tirage au sort à chaque cycle.
+Élargir le jeu ne corrigerait rien : cela déplacerait le tirage, et écarterait
+en plus de la parole neuve.
+
+### Pourquoi ce défaut interdit de choisir la valeur maintenant
+
+Un mot figé en double est une **insertion** : il gonfle l'écart mesuré. Apparié
+par extrait, un rejeu qui contient un double mesure **+4,38 points**
+(p = 0,0017) ; et une insertion sur un rejeu de 29 mots vaut mécaniquement
+3,4 points. Le double *est* l'erreur, pas le symptôme d'un décodage dégradé. Il
+touche **51 rejeux sur 200**.
+
+La distorsion injectée vaut donc 0 à 4 points, sans tendance, **dans la plage
+même qu'il s'agissait de classer**. C'est l'explication du désaccord entre les
+trois premiers jeux de données. La conclusion n'est pas « 2 s » ni « 4 s » :
+c'est qu'il faut corriger le figement en double, puis remesurer, et seulement
+ensuite arrêter la valeur.
+
+### Ce qui reste ouvert
+
+1. **La valeur de `keep_s`**, à reprendre après correction du double figement.
+   Les deux axes monotones (tampon, décodage) argumentent pour la plus petite
+   valeur après saturation de la stabilité, qui est atteinte dès 2 s — mais
+   l'écart au hors-ligne, lui, est contaminé.
+2. **Le tampon maximum** croît d'une seconde par seconde de rétention et atteint
+   10,8 s à 6 s de rétention. Borné par `max_speech_s = 20 s`, il finira par
+   peser sur les énoncés longs : c'est la contrainte qui décidera du plafond.
+3. **Les points 3 et 4 du §13 tiennent** (AlignAtt fidèle ; ne plus rogner du
+   tout). Le point 4 devient plus plausible : si le bénéfice sature et que le
+   coût est linéaire, le plafond est fixé par le tampon, pas par la précision.

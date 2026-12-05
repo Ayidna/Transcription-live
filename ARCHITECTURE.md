@@ -273,11 +273,19 @@ bavard.
 **`StreamBuffer`** — l'audio de la phrase en cours, pour le re-decodage.
 L'audio deja *valide* est jete (`trim`) **avec deux secondes de retard**
 (`keep_s`) : les mots figes restent un moment dans le tampon comme contexte du
-decodage suivant, sans jamais bouger a l'ecran. Ces deux secondes valent
-9 points d'ecart au decodage hors-ligne (12,8 % a 3,7 %) pour 29 ms de
-decodage, parce que l'encodeur de Whisper rembourre a 30 s quoi qu'on lui
-donne : rogner n'achete presque rien et coute du contexte. Voir
-[RESEARCH.md](RESEARCH.md) §13.
+decodage suivant. Garder ce contexte est ce qui compte — sur 20 extraits, la
+retention fait tomber les mots repris de 39 % a 23 % et l'ecart au decodage
+hors-ligne sur 15 a 16 extraits sur 20, a latence d'affichage inchangee, parce
+que l'encodeur de Whisper rembourre a 30 s quoi qu'on lui donne : rogner
+n'achete presque rien et coute du contexte.
+
+**Deux reserves, mesurees.** La valeur de 2 s n'est pas etablie : la plage
+1–6 s n'est pas departageable sur ces donnees, et chaque seconde de retention
+coute 1 s de tampon et 9 ms de decodage. Et un mot fige **peut encore bouger a
+l'ecran** : le filtre qui ecarte ce qui a deja ete dit decide par le temps, a
+20 ms pres, a l'endroit meme ou le rognage place une frontiere de mot, ce qui
+duplique un mot sur un rejeu sur quatre. Voir
+[RESEARCH.md](RESEARCH.md) §13 et §14.
 
 **Limite connue.** En dialogue, deux repliques enchainees en moins de 900 ms
 partent dans **le meme enonce**. NLLB traduit alors un bloc a deux voix. C'est
