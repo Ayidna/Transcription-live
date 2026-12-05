@@ -490,6 +490,6 @@ mots, repli de temperature, filtres d'hallucination.
    le japonais : **c'etait vrai du zoo `sherpa-onnx`, ce ne l'est plus du
    domaine.** NVIDIA Nemotron 3.5 ASR Streaming Multilingual 0.6B couvre le
    japonais en tier « transcription-ready ». Voir
-   **[RESEARCH.md](https://github.com/Ayidna/cours-live/blob/beta/RESEARCH.md)** (branche `beta`)
+   **[RESEARCH.md](https://github.com/Ayidna/Transcription-live/blob/beta/RESEARCH.md)** (branche `beta`)
    pour les chiffres, les reserves (Windows non supporte officiellement, CER
    mandarin ~20 %) et les experiences a mener.
