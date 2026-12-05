@@ -1405,5 +1405,28 @@ _p.sort()
 check("une collecte complete ne coute plus rien", _p[len(_p) // 2] < 5.0,
       "%.2f ms" % _p[len(_p) // 2])
 
+
+print("")
+print("[22] chaque copie porte le nom de son dossier")
+import launcher as _lnch
+
+_folder = os.path.basename(os.path.dirname(os.path.abspath(app_mod.__file__)))
+check("le programme prend le nom de son dossier",
+      app_mod.APP_NAME == _folder, app_mod.APP_NAME)
+check("l-exe construit portera ce nom",
+      _lnch.app_name(os.path.dirname(os.path.abspath(app_mod.__file__)))
+      == _folder, _folder + ".exe")
+check("rien n-est code en dur dans le build",
+      '"--name", app_name(root)' in _inspect.getsource(_lnch.build))
+# `ui` is long destroyed by this point, so the title is read from the source.
+check("la barre de titre le porte aussi",
+      'self.title(f"{APP_NAME}' in _inspect.getsource(app_mod.App.__init__))
+
+# Two copies side by side must not share one taskbar button, or the whole
+# point -- telling at a glance which one is running -- is lost.
+_ident = _inspect.getsource(app_mod._own_taskbar_identity)
+check("et l-identite de la barre des taches en decoule",
+      "APP_NAME.replace" in _ident and '"cours-live.%s"' in _ident)
+
 print("\nVERDICT :", "UI OK" if not failures else f"ECHECS -> {failures}")
 sys.exit(1 if failures else 0)

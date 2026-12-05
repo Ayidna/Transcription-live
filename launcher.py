@@ -24,6 +24,17 @@ import sys
 BAKED_PYTHON = ""
 
 
+def app_name(root: str) -> str:
+    """The programme is named after its folder.
+
+    A stable copy and a beta copy sit side by side on this desktop, so two
+    files both called cours-live.exe would be indistinguishable in the one
+    place it matters: the moment of launching one. Deriving the name means
+    the two copies never disagree and a merge never conflicts over it.
+    """
+    return os.path.basename(os.path.abspath(root)) or "cours-live"
+
+
 def here() -> str:
     """The folder the launcher lives in, frozen or not."""
     if getattr(sys, "frozen", False):
@@ -161,7 +172,7 @@ def build() -> int:
     cmd = [
         sys.executable, "-m", "PyInstaller",
         "--onefile", "--noconsole", "--clean",
-        "--name", "cours-live",
+        "--name", app_name(root),
         "--distpath", root,
         "--workpath", os.path.join(work, "work"),
         "--specpath", work,
@@ -171,10 +182,10 @@ def build() -> int:
         cmd[3:3] = ["--icon", icon]
     print("build :", " ".join(cmd))
     code = subprocess.call(cmd)
-    exe = os.path.join(root, "cours-live.exe")
+    exe = os.path.join(root, app_name(root) + ".exe")
     if code == 0 and os.path.exists(exe):
         size = os.path.getsize(exe) / 1e6
-        print(f"\ncours-live.exe prêt ({size:.1f} Mo) -> {exe}")
+        print(f"\n{os.path.basename(exe)} prêt ({size:.1f} Mo) -> {exe}")
         print(f"Python utilisé : {pythonw}")
         return 0
     print("\nLa construction a échoué.")

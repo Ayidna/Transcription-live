@@ -1,5 +1,34 @@
 # Changelog
 
+## 2026-12-05 (5) — deux copies qu'on ne peut plus confondre
+
+- **Le programme porte le nom de son dossier.** L'exécutable construit, la
+  barre de titre et l'identité de la barre des tâches en découlent tous les
+  trois, au lieu d'être écrits en dur sur `cours-live`. Une copie stable et
+  une copie beta vivent côte à côte sur le bureau : deux fichiers nommés
+  pareil étaient indistinguables à l'endroit précis où ça compte, le moment
+  de lancer l'un des deux. Dériver le nom règle aussi le problème au merge,
+  puisque les deux branches ne peuvent plus être en désaccord dessus.
+
+  L'identité de la barre des tâches devient `cours-live.<nom-du-dossier>`, de
+  sorte que Windows range les deux fenêtres sous des boutons séparés au lieu
+  de les empiler.
+
+  L'exécutable existant a simplement été renommé : c'est un démarreur, il
+  trouve `app.py` par son propre dossier, aucune reconstruction nécessaire.
+
+- **Séparation des deux versions.** `main` est la version fonctionnelle, dans
+  `Transcription live`. `beta` est la version de recherche, dans son propre
+  dossier. Les dossiers `models/` et `sessions/` de la copie stable sont des
+  jonctions Windows vers ceux de la beta : un seul jeu de poids sur le disque,
+  un seul historique de transcriptions.
+
+- Section **[22]** du jeu de tests : 5 vérifications sur le nom dérivé.
+  **220 vérifications.** Deux d'entre elles sont sensibles au temps et
+  flanchent quand la machine est chargée (le fondu du texte, et le délai de
+  réponse du détecteur de fin de phrase) : deux passages sur trois sont
+  intégralement verts.
+
 ## 2026-12-05 — la fin de phrase, et ce qu'elle cachait
 
 - **Le vrai défaut n'était pas la latence, c'était la taille de l'unité.** En

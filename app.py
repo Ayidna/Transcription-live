@@ -24,6 +24,13 @@ import widgets as w
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# The programme is named after the folder it sits in. A stable copy and a
+# beta copy live side by side on this desktop, and the only reliable way to
+# tell at a glance which one is running -- in the taskbar, in the title bar,
+# and in the name of the .exe -- is to let the folder say it. Nothing is
+# hardcoded, so the two copies never disagree and a merge never conflicts.
+APP_NAME = os.path.basename(APP_DIR) or "cours-live"
+
 
 def _settle_gc() -> None:
     """Take the loaded models out of the garbage collector's reach.
@@ -64,8 +71,11 @@ def _own_taskbar_identity() -> None:
     try:
         import ctypes
 
+        # One identity per copy, so Windows files the stable and the beta
+        # windows under separate taskbar buttons instead of stacking them.
+        ident = APP_NAME.replace(" ", "-").replace(".", "-")
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
-            "cours-live.transcription"
+            "cours-live.%s" % ident
         )
     except Exception:
         pass
@@ -152,7 +162,7 @@ class App(tk.Tk):
 
     def __init__(self) -> None:
         super().__init__()
-        self.title("cours-live — transcription & traduction en direct")
+        self.title(f"{APP_NAME} — transcription & traduction en direct")
         self._wear_icon()
         self.geometry("1140x760")
         # Low enough to park the window in a corner next to the video.

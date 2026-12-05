@@ -334,10 +334,16 @@ couper la première syllabe, et un flush forcé à 20 s pour les monologues.
 
 Le projet vit dans deux dossiers, et deux branches :
 
-| dossier | branche | rôle |
-|---|---|---|
-| `Transcription live` | `main` | **la version qui marche** — celle à utiliser |
-| `Live transcript` | `beta` | la version de recherche, mergée dans `main` quand elle a fait ses preuves |
+| dossier | branche | exécutable | rôle |
+|---|---|---|---|
+| `Transcription live` | `main` | `Transcription live.exe` | **la version qui marche** — celle à utiliser |
+| `Live transcript` | `beta` | `Live transcript.exe` | la version de recherche, mergée dans `main` quand elle a fait ses preuves |
+
+**Le programme porte le nom de son dossier** — l'exécutable, la barre de titre
+et le bouton de la barre des tâches. Rien n'est codé en dur : les deux copies
+ne peuvent donc pas se confondre, et le nom ne crée jamais de conflit au
+moment de fusionner les branches. Pour reconstruire un exécutable après avoir
+renommé un dossier : `python launcher.py --build`.
 
 Les dossiers `models/` et `sessions/` de la version stable sont des **jonctions
 Windows** vers ceux de la version beta : un seul jeu de poids sur le disque
