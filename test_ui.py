@@ -1830,5 +1830,53 @@ check("Echap ferme le menu", not _pm31.winfo_exists())
 
 ui26.destroy()
 
+print("")
+print("[32] figer un mot sans oublier son audio")
+
+# Both published policies treat "this word is final on screen" and "its audio
+# can be dropped" as one decision. They are not, and separating them is worth
+# several points of error rate here, because a decode costs only 26 ms per
+# extra second of buffer. These checks pin the mechanics, not the gain.
+_SPAN25 = (("un", 0.0, 1.0), ("deux", 1.0, 2.0), ("trois", 2.0, 2.9))
+
+
+def _buf25(seconds):
+    return _np.zeros(int(seconds * 16000), dtype=_np.float32)
+
+
+# Swept from 0 to 4 s: the median error rate fell 12.8 -> 3.7 % up to 2 s and
+# nothing beyond that was distinguishable from noise. Pinned so it cannot
+# drift back to the published 0 by accident.
+check("on garde deux secondes d-audio deja fige",
+      abs(_st_mod.StreamingTranscriber.KEEP - 2.0) < 1e-9,
+      "%.2f s" % _st_mod.StreamingTranscriber.KEEP)
+
+# Published behaviour: the trim follows the commit exactly.
+_k0 = _st_mod.StreamingTranscriber(_FakeTr(), policy="alignatt", margin=0.5,
+                                   keep_s=0.0)
+_k0._decode = lambda a: _words(*_SPAN25)
+_t0 = _k0.step(_buf25(3.0))
+check("sans retention, le rognage suit le figement",
+      abs(_t0 - 2.0) < 1e-6, "%.2f s" % _t0)
+
+# With retention the same commit happens, but the audio stays as context.
+_k = _st_mod.StreamingTranscriber(_FakeTr(), policy="alignatt", margin=0.5,
+                                  keep_s=2.0)
+_k._decode = lambda a: _words(*_SPAN25)
+_t1 = _k.step(_buf25(3.0))
+check("avec retention, le meme mot est fige",
+      _k.state.committed_text == "un deux", _k.state.committed_text)
+check("mais son audio reste dans le tampon",
+      abs(_t1) < 1e-9, "%.2f s rognes" % _t1)
+
+# The retained words come back in the next hypothesis. Committing them twice
+# would duplicate them on screen, which is the one thing this can break.
+_k._decode = lambda a: _words(*_SPAN25, ("quatre", 2.9, 3.4))
+_t2 = _k.step(_buf25(3.5))
+check("ce qui revient dans l-hypothese n-est pas fige deux fois",
+      _k.state.committed_text == "un deux trois", _k.state.committed_text)
+check("et le rognage traine derriere le figement",
+      abs(_t2 - 0.9) < 1e-6, "%.2f s" % _t2)
+
 print("\nVERDICT :", "UI OK" if not failures else f"ECHECS -> {failures}")
 sys.exit(1 if failures else 0)

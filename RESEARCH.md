@@ -423,3 +423,97 @@ elle demande de descendre sous l'API de faster-whisper.
 le retard médian est de ~1,0 s et il est dominé par le cycle de 0,65 s plus
 l'attente d'accord. Ce sont les deux termes à attaquer, pas la politique de
 validation.
+
+## 13. Le figement et l'oubli sont deux décisions (5 décembre 2026)
+
+Le §12 concluait qu'AlignAtt était dominé. L'autre session a ensuite livré un
+harnais de mesure (`bench.py`) et deux chiffres qui obligeaient à y revenir :
+un décodage coûte **289 ms + 26 ms par seconde de tampon**, et LocalAgreement-2
+dépense environ **1,06 s à confirmer un mot déjà juste à l'écran**. Le gain
+potentiel d'AlignAtt était donc là, pas dans le temps GPU.
+
+### Ce que la relecture du code a établi avant toute mesure
+
+Personne n'attend le figement. `app.py:1344` nourrit le traducteur avec
+`st.text_so_far()`, soit **figé + provisoire**. `app.py:1338` envoie les deux à
+l'écran dans le même souffle, le provisoire simplement d'une autre teinte.
+
+Le bénéfice publié d'AlignAtt ne se transpose donc pas : il est mesuré sur des
+systèmes qui n'affichent **que** le texte figé, où retarder le figement retarde
+vraiment la lecture. Ici le provisoire est lisible tout de suite, donc le gain
+de latence s'évapore par construction et il ne reste que le risque.
+
+La mesure A/B le confirme sans ambiguïté : **l'affichage médian ne bouge pas**
+sur toutes les variantes essayées — 0,80 à 0,96 s — alors que le figement varie
+de 1,08 à 1,93 s.
+
+### Le facteur confondu, et comment il a été levé
+
+Premier balayage (8 extraits × 3 essais, entrelacés) : AlignAtt coûte 11 points
+de WER à marge 0,25. Mais son tampon tombait de 3,13 s à 1,64 s, parce que
+`step()` renvoyait `trim = settled[-1].end` **quelle que soit la politique** :
+figer plus tôt jette l'audio plus tôt. Impossible de départager l'irréversibilité
+du figement et la famine du décodeur.
+
+D'où `keep_s`, qui sépare les deux décisions que les deux politiques publiées
+traitent comme une seule : « ce mot est définitif à l'écran » et « on peut
+oublier son audio ». Elles les confondent parce que re-décoder est supposé cher.
+Sur ce matériel c'est faux : l'encodeur de Whisper rembourre à 30 s quoi qu'on
+lui donne, donc garder deux secondes de plus coûte une cinquantaine de ms.
+
+À tampon tenu, AlignAtt passe de 23,1 % à 15,0 % de WER. **Huit des onze points
+venaient de la famine.** Mais il reste dominé : 15,0 % et 10,8 % contre 8,3 %
+pour LocalAgreement-2 à rétention égale.
+
+### Le résultat, qui n'est pas celui que l'expérience cherchait
+
+Le témoin gagne. La politique livrée, inchangée, avec seulement la rétention :
+
+| `keep_s` | WER médian | WER moyen | affichage p50 | figement p50 | réécritures/mot | décodage p50 |
+|---|---|---|---|---|---|---|
+| **0** (publié) | 12,8 % | 21,3 % | 0,854 s | 1,907 s | 0,150 | 354 ms |
+| 1 s | 8,2 % | 12,6 % | 0,851 s | 1,938 s | 0,120 | 369 ms |
+| **2 s** | 3,7 % | 9,2 % | 0,835 s | 1,929 s | 0,100 | 383 ms |
+| 3 s | 5,6 % | 9,0 % | 0,861 s | 2,010 s | 0,145 | 398 ms |
+| 4 s | 2,1 % | 7,6 % | 0,863 s | 1,945 s | 0,120 | 410 ms |
+
+Aucun des huit extraits ne régresse ; quatre tombent à 0 % d'écart avec le
+décodage hors-ligne. Un extrait difficile passe de **95,5 %** de WER — un échec
+quasi total — à 29,5 %.
+
+Le tampon **maximum** observé *baisse* : 8,12 s à 2 s de rétention contre 9,48 s
+sans. Avec du contexte le décodeur fige plus régulièrement, donc il rogne plus
+souvent ; sans contexte il reste parfois bloqué sans rien figer et le tampon
+s'emballe. La rétention ne gonfle pas le pire cas, elle le réduit.
+
+**Valeur retenue : 2 s.** Le grand pas est entre 0 et 2 s. Au-delà, 3 s mesure
+*pire* que 2 s en médiane et équivalent en moyenne : ces trois points ne sont pas
+distingués par ces données, et préférer 4 s serait relire le bruit.
+
+### La lecture générale
+
+Rogner n'achète presque rien et coûte du contexte. Pour des énoncés plus courts
+qu'une dizaine de secondes — ce que Smart Turn produit désormais, médiane 5,4 s —
+la bonne politique est de ne quasiment pas rogner. Les politiques publiées
+rognent parce qu'elles ont été conçues sur des architectures où le coût du
+décodage croît avec la longueur de l'entrée ; ce n'est pas le cas d'un encodeur
+à fenêtre fixe.
+
+### Ce qui reste ouvert
+
+1. **Le seuil de rétention au-delà de 2 s n'est pas résolu.** Il faudrait plus
+   d'extraits, et surtout un jeu où un seul extrait difficile ne domine pas la
+   moyenne (ici l'écart médian et l'écart moyen ne classent pas pareil).
+2. **Le risque de double figement** est contenu par 20 ms de jeu sur les bornes
+   de mots (`streaming.py`, filtre de `_held`). Il n'a pas été observé, mais il
+   n'est pas prouvé impossible : des bornes qui dérivent de plus de 20 ms entre
+   deux décodages dupliqueraient un mot à l'écran.
+3. **AlignAtt fidèle** reste à essayer, via les paires (jeton, trame) brutes de
+   `ctranslate2.models.Whisper.align()` — cf. §12. Le résultat ci-dessus ne le
+   réfute pas davantage que le §12 : il montre seulement qu'à rétention égale
+   mon substitut par horodatage reste dominé.
+4. **Ne plus rogner du tout** pour les énoncés courts, au lieu de 2 s, est la
+   suite logique : si rogner n'achète rien, pourquoi rogner. Le coût est borné
+   par `max_speech_s = 20 s`, soit environ +520 ms de décodage dans le pire cas,
+   ce qui dépasserait le cycle. C'est donc un arbitrage à mesurer, pas une
+   évidence.

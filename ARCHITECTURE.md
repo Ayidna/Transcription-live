@@ -271,8 +271,13 @@ bavard.
 | `max_speech_s` | 20 | la fenetre de Whisper fait 30 s : on vide avant d'y arriver |
 
 **`StreamBuffer`** — l'audio de la phrase en cours, pour le re-decodage.
-L'audio deja *valide* est jete (`trim`), donc ces mots ne sont jamais
-re-decodes : c'est ce qui empeche le cout de grimper sans fin.
+L'audio deja *valide* est jete (`trim`) **avec deux secondes de retard**
+(`keep_s`) : les mots figes restent un moment dans le tampon comme contexte du
+decodage suivant, sans jamais bouger a l'ecran. Ces deux secondes valent
+9 points d'ecart au decodage hors-ligne (12,8 % a 3,7 %) pour 29 ms de
+decodage, parce que l'encodeur de Whisper rembourre a 30 s quoi qu'on lui
+donne : rogner n'achete presque rien et coute du contexte. Voir
+[RESEARCH.md](RESEARCH.md) §13.
 
 **Limite connue.** En dialogue, deux repliques enchainees en moins de 900 ms
 partent dans **le meme enonce**. NLLB traduit alors un bloc a deux voix. C'est

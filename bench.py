@@ -351,8 +351,40 @@ class Tracker:
 VARIANTS: dict[str, dict] = {
     "etabli": {"drop_filler": False},   # main before the live filler filter
     "filtre": {"drop_filler": True},    # the filter wired into the live path
-    # Retention variants live on `beta`, with the keep_s implementation they
-    # need. Deciding the right value is research; main takes it once settled.
+    # AlignAtt, at three margins. The margin is its only knob: how many
+    # seconds of audio at the end of the buffer keep their words provisional.
+    # A first sweep ran each margin in its own process, where the GPU clock
+    # alone can move a cycle by 50 ms; these are interleaved against "filtre",
+    # which differs from them in the policy and nothing else.
+    #
+    # keep_s is spelled out here even where it is 0: `KEEP` is now 2.0, so
+    # these would otherwise inherit retention and stop meaning "AlignAtt as
+    # published", which is what they exist to measure.
+    "aa25": {"policy": "alignatt", "margin": 0.25, "keep_s": 0.0},
+    "aa50": {"policy": "alignatt", "margin": 0.50, "keep_s": 0.0},
+    "aa80": {"policy": "alignatt", "margin": 0.80, "keep_s": 0.0},
+    # The same two margins, but the commit no longer drags the trim with it:
+    # 2 s of committed audio stay in the buffer as context. The first sweep
+    # could not tell apart what AlignAtt costs by freezing a word too early
+    # and what it costs by starving the decoder -- its buffer fell from
+    # 3.13 s to 1.64 s. These variants hold the buffer still so the question
+    # has one answer; "la2k" is the control that retention alone changes
+    # nothing for LocalAgreement.
+    "aa25k": {"policy": "alignatt", "margin": 0.25, "keep_s": 2.0},
+    "aa80k": {"policy": "alignatt", "margin": 0.80, "keep_s": 2.0},
+    "la2k": {"keep_s": 2.0},
+    # Retention turned out to be the finding rather than AlignAtt. The value
+    # is not settled: this branch measured 2 s best, an independent replication
+    # measured 1 s and 4 s both better than 2 s. Two non-monotone series in
+    # opposite directions means neither has the power to rank them, so the
+    # sweep is run again with more repeats. `k0` is the published behaviour --
+    # commit and forget -- and has to be named now that KEEP is 2.0.
+    "k0": {"keep_s": 0.0},
+    "k1": {"keep_s": 1.0},
+    "k2": {"keep_s": 2.0},
+    "k3": {"keep_s": 3.0},
+    "k4": {"keep_s": 4.0},
+    "k6": {"keep_s": 6.0},
 }
 
 

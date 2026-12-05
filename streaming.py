@@ -93,13 +93,37 @@ class StreamingTranscriber:
     # so this margin is what keeps that guess out of the committed text.
     MARGIN = 0.8
 
+    # Seconds of already-committed audio to keep in the buffer anyway.
+    #
+    # Both published policies conflate two decisions that are not the same
+    # one: "this word is final on screen" and "its audio can be forgotten".
+    # They conflate them because re-decoding is assumed expensive. Measured
+    # here it is not -- a decode costs 289 ms plus 26 ms per second of buffer,
+    # because Whisper's encoder pads to 30 s whatever it is given -- so a
+    # committed word can keep its audio and still never move on screen. That
+    # matters because committing earlier also trims earlier, which starves
+    # the buffer of the context the decoder needs; the two effects cannot be
+    # told apart unless they are separated.
+    #
+    # Swept on 8 clips x 3 interleaved repeats, against the full offline
+    # decode. Error rate, median: 12.8 % at 0 s, 8.2 % at 1 s, 3.7 % at 2 s,
+    # and no further gain that this data can tell from noise (3 s measured
+    # worse than 2 s on the median, equal on the mean). Display latency does
+    # not move anywhere on that range -- 0.854 s at 0 s, 0.835 s at 2 s --
+    # because a word is shown as provisional long before it is committed.
+    # 2 s costs 29 ms of decode, which is the 26 ms-per-second law.
+    #
+    # 0.0 is the published behaviour: commit and forget.
+    KEEP = 2.0
+
     def __init__(self, transcriber, agreement: int = 2,
                  policy: str | None = None, margin: float | None = None,
-                 drop_filler: bool = True):
+                 drop_filler: bool = True, keep_s: float | None = None):
         self.tr = transcriber
         self.agreement = agreement
         self.policy = policy or self.POLICY
         self.margin = self.MARGIN if margin is None else margin
+        self.keep_s = self.KEEP if keep_s is None else keep_s
         # On by default: showing Whisper's filler and swapping it a second
         # later is strictly worse than never showing it. The switch exists so
         # the bench can measure the two side by side in one process, which is
@@ -107,10 +131,15 @@ class StreamingTranscriber:
         self.drop_filler = drop_filler
         self.state = StreamState()
         self._prev: list[Word] = []
+        # Seconds of committed audio still sitting at the front of the buffer
+        # because of `keep_s`. Words that end inside it are already on screen
+        # and must not be committed a second time.
+        self._held = 0.0
 
     def reset(self) -> None:
         self.state = StreamState()
         self._prev = []
+        self._held = 0.0
 
     def _decode(self, audio) -> list[Word]:
         words: list[Word] = []
@@ -159,10 +188,20 @@ class StreamingTranscriber:
         prefix with the previous hypothesis is what two independent decodes
         agree on, so it is committed and its audio is trimmed away — after
         which those words can never be re-decoded, and therefore never change.
+
+        With `keep_s` the trim lags behind the commit: the words stay final on
+        screen, but their audio stays in the buffer as context for the next
+        decode. Those words come back in the next hypothesis, so they are
+        dropped from it here — they have already had their turn.
         """
         if len(audio) < 4000:  # under 0.25 s there is nothing to decode
             return 0.0
         hypothesis = self._decode(audio)
+        if self._held > 0.0:
+            # A word is "already said" when its audio lies wholly inside the
+            # retained stretch. The 20 ms slack absorbs the jitter of
+            # Whisper's word boundaries, which move slightly between decodes.
+            hypothesis = [w for w in hypothesis if w.end > self._held + 0.02]
 
         stable = 0
         if self.policy == "alignatt":
@@ -186,9 +225,13 @@ class StreamingTranscriber:
         if stable:
             settled = hypothesis[:stable]
             self.state.committed.extend(settled)
-            trim = settled[-1].end
-            # The audio behind these words is going away, so the remaining
-            # hypothesis shifts back by the same amount.
+            end = settled[-1].end
+            # The commit itself is final either way. `keep_s` only decides how
+            # much of its audio stays behind as context for the next decode.
+            trim = max(0.0, end - self.keep_s)
+            self._held = end - trim
+            # The audio ahead of the trim is going away, so everything that
+            # stays shifts back by that much.
             rest = hypothesis[stable:]
             self._prev = [Word(w.text, w.start - trim, w.end - trim) for w in rest]
             self.state.pending = self._prev

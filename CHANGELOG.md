@@ -1,5 +1,55 @@
 # Changelog
 
+## 2026-12-05 (8) — figer un mot n'oblige pas à oublier son audio
+
+- **La politique d'affichage gardait deux décisions dans la même main.**
+  `step()` renvoyait `trim = settled[-1].end` : dès qu'un mot était figé à
+  l'écran, son audio était jeté du tampon. C'est ce que font LocalAgreement-2
+  et AlignAtt tels qu'ils sont publiés, et pour une bonne raison dans leur
+  contexte — re-décoder y coûte cher. Ici, non : l'encodeur de Whisper
+  rembourre à 30 s quoi qu'on lui donne, donc un décodage coûte 289 ms plus
+  **26 ms par seconde de tampon**. Garder deux secondes de plus coûte une
+  cinquantaine de millisecondes.
+
+  Les deux décisions sont désormais séparées par `keep_s` : le mot reste figé
+  à l'écran, son audio reste dans le tampon comme contexte du décodage
+  suivant. Les mots retenus reviennent forcément dans l'hypothèse suivante,
+  donc ils y sont écartés, avec 20 ms de jeu pour absorber le tremblement des
+  bornes de mots de Whisper.
+
+- **Balayé sur 8 extraits × 3 essais entrelacés, contre le décodage
+  hors-ligne.** Écart médian : **12,8 % sans rétention, 8,2 % à 1 s, 3,7 % à
+  2 s.** Réécritures par mot 0,150 → 0,100. Aucun des huit extraits ne
+  régresse, quatre tombent à 0 % d'écart, et un extrait difficile passe de
+  95,5 % — un échec quasi total du modèle — à 29,5 %.
+
+  **La latence d'affichage ne bouge pas** : 0,854 s sans rétention, 0,835 s
+  avec. C'est le point important, et il tient à la façon dont cette
+  application affiche : un mot est montré comme provisoire bien avant d'être
+  figé, donc retarder le figement ne retarde pas la lecture. Le prix est de
+  29 ms de décodage et 1,7 point d'occupation GPU.
+
+  **Valeur retenue : 2 s.** Au-delà, 3 s mesure *pire* que 2 s en médiane et
+  équivalent en moyenne : ces points ne sont pas distingués par ces données,
+  et préférer 4 s serait relire le bruit.
+
+- **Le tampon maximum baisse** au lieu de monter : 8,12 s avec rétention
+  contre 9,48 s sans. Avec du contexte le décodeur fige plus régulièrement,
+  donc il rogne plus souvent ; sans contexte il reste parfois bloqué sans rien
+  figer, et le tampon s'emballe.
+
+- **Ce que ça règle sur AlignAtt.** Le premier balayage lui coûtait 11 points
+  de WER, mais son tampon tombait de 3,13 s à 1,64 s : figer tôt, c'était
+  jeter l'audio tôt. À tampon tenu il remonte de 23,1 % à 15,0 % — **huit des
+  onze points venaient de la famine du décodeur, pas de l'irréversibilité.**
+  Il reste malgré tout dominé : 15,0 % et 10,8 % contre 8,3 % pour
+  LocalAgreement-2 à rétention égale. La conclusion du 12e paragraphe de
+  `RESEARCH.md` tient, mais pour la bonne raison cette fois.
+
+- Section **[25]** du jeu de tests, 6 vérifications, dont celle qui épingle le
+  non-figement en double — le seul endroit où ce mécanisme peut casser
+  visiblement. **237 vérifications.**
+
 ## 2026-12-06 — seconde passe sur l'interface, et le crash de suppression
 
 - **Supprimer un cours ne fige plus le logiciel.** Diagnostic avant
