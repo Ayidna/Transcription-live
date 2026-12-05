@@ -1,4 +1,4 @@
-# cours-live
+# Transcription live
 
 Sous-titres **en direct**, mot à mot, d'un cours anglais, chinois ou japonais,
 avec traduction en français, anglais ou chinois qui s'écrit **pendant** que la
