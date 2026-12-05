@@ -1290,5 +1290,31 @@ _g2 = au_mod.SpeechGate()
 _g2.ready = False
 check("sans Silero la porte laisse tout passer", _g2.push(_blk) is True)
 
+
+print("")
+print("[21] ce que Python coute")
+import gc as _gc
+
+check("le gel du ramasse-miettes est appele au chargement",
+      "_settle_gc()" in _inspect.getsource(app_mod.App._run))
+
+_before = _gc.get_freeze_count()
+app_mod._settle_gc()
+check("et il gele vraiment les objets permanents",
+      _gc.get_freeze_count() > _before,
+      "%d objets geles" % _gc.get_freeze_count())
+
+# A full pass must now be free. Before the freeze it was measured at 38 ms,
+# a hiccup landing mid-sentence for no benefit: none of those objects is
+# ever freed.
+_p = []
+for _ in range(15):
+    _a = _time.perf_counter()
+    _gc.collect(2)
+    _p.append((_time.perf_counter() - _a) * 1000)
+_p.sort()
+check("une collecte complete ne coute plus rien", _p[len(_p) // 2] < 5.0,
+      "%.2f ms" % _p[len(_p) // 2])
+
 print("\nVERDICT :", "UI OK" if not failures else f"ECHECS -> {failures}")
 sys.exit(1 if failures else 0)

@@ -1,5 +1,30 @@
 # Changelog
 
+## 2026-12-05 (3) — ce que Python coutait vraiment
+
+- **Mesure : le decodage est a 97,3 % du C++.** Chaque point d'entree
+  CTranslate2 a ete chronometre a travers un mandataire. Par cycle :
+  `encode` 788 ms, `generate` 120 ms, `align` 17 ms, et **26 ms** pour toute
+  la colle Python et numpy, sur 951 ms de temps de paroi. Le fil audio, le
+  seul vraiment temps reel, consomme **0,281 ms par bloc de 32 ms (0,9 %)**,
+  dont 0,225 ms dans Silero. Reecrire le programme dans un autre langage
+  viserait donc 2,7 % du probleme.
+
+  *Fausse piste ecartee en route* : un premier profilage annonçait « 99,7 %
+  Python ». C'etait un artefact — cProfile ne voit pas les appels pybind11
+  comme des entrees distinctes, donc le temps passe dans le C++ de
+  CTranslate2 etait impute a la fonction Python appelante.
+
+- **`gc.freeze()` apres le chargement des modeles.** C'etait la seule
+  latence que Python coutait reellement : une passe complete du
+  ramasse-miettes parcourait les ~192 000 objets permanents des modeles en
+  **38 ms**, un a-coup en pleine phrase pour rien, puisque aucun ne sera
+  jamais libere. Apres le gel : **0,00 ms**. Les generations 0 et 1 ne
+  coutaient deja rien.
+
+- Section **[21]** du jeu de tests, et section **8 bis** de ARCHITECTURE.md.
+  **206 verifications au vert.**
+
 ## 2026-12-05 (2) — un glossaire, et deux hypotheses tombees
 
 - **Champ glossaire.** Une puce « Glossaire » ouvre une zone de saisie : un

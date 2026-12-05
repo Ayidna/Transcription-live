@@ -407,6 +407,53 @@ rendrait les mots dansants. C'est la negociation du §1, chiffree.
 
 ---
 
+## 8 bis. Et si c'etait ecrit dans un autre langage ?
+
+Question legitime, mesuree plutot que debattue. Chaque point d'entree C++ a
+ete chronometre, et ce qui reste — temps de paroi moins temps passe dedans —
+est la colle Python et numpy : la seule part qu'un autre langage remplacerait.
+
+**Un cycle de decodage en direct**
+
+| poste | par cycle | quoi |
+|---|---|---|
+| `encode` | 788 ms | C++ (CTranslate2) |
+| `generate` | 120 ms | C++ (CTranslate2) |
+| `align` | 17 ms | C++ (CTranslate2) |
+| tout le reste | **26 ms** | **Python + numpy** |
+| temps de paroi | 951 ms | |
+
+**97,3 % C++, 2,7 % Python.** Reecrire la colle en C++ ou en Rust, et la
+rendre *infiniment rapide*, ferait gagner 26 ms sur 951. (Les valeurs
+absolues sont gonflees par le GPU qui retombe a 210 MHz entre les rafales ;
+c'est le rapport qui compte, et lui est robuste.)
+
+**Le fil audio**, le seul qui soit vraiment temps reel : **0,281 ms par bloc
+de 32 ms, soit 0,9 % du budget** — dont 0,225 ms dans Silero (C++) et
+0,081 ms de Python. Il reste 31,7 ms de marge a chaque bloc.
+
+**La seule vraie faiblesse de Python etait ailleurs** : le ramasse-miettes.
+Les generations 0 et 1 ne coutent rien, mais une passe complete (generation 2)
+parcourait les ~192 000 objets permanents des modeles en **38 ms**, un a-coup
+en pleine phrase pour rien, puisque aucun de ces objets ne sera jamais libere.
+`gc.freeze()` apres le chargement les sort de sa portee : **0,00 ms** mesure
+ensuite. Une ligne, pas un langage.
+
+**Ce qui ferait vraiment gagner de la latence**, dans l'ordre :
+
+1. **L'algorithme** — l'attente d'accord de LocalAgreement-2 coute ~650 ms,
+   soit vingt-cinq fois toute la colle Python. Une politique de type AlignAtt
+   la supprimerait.
+2. **La famille de modele** — un transducteur en flux, a cout constant par
+   trame, au lieu de re-decoder la phrase entiere a chaque cycle.
+3. `gc.freeze()`, deja fait.
+
+**Ou un autre langage aiderait reellement**, mais pas sur la latence : la
+distribution (un binaire unique, sans Python a installer), la fluidite de
+l'interface (Tk est la piece faible), et la memoire. En echange il faudrait
+reecrire ce que faster-whisper apporte gratuitement — VAD, horodatage des
+mots, repli de temperature, filtres d'hallucination.
+
 ## 9. Ce qui reste ouvert
 
 1. **Deux locuteurs dans un seul enonce** (le vrai probleme des animes et des
