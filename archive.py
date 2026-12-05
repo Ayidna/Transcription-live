@@ -18,7 +18,7 @@ import re
 from datetime import datetime
 
 import tkinter as tk
-from tkinter import font as tkfont, messagebox
+from tkinter import font as tkfont
 
 import translate
 import widgets as w
@@ -212,27 +212,26 @@ class ArchiveView(tk.Frame):
         self.q.bind("<FocusIn>", self._clear_hint)
         self.q.bind("<FocusOut>", lambda _e: self._show_hint())
 
-        self.listing = tk.Listbox(
-            self.side, bg=page, fg=w.PAPER2, relief="flat", bd=0,
-            highlightthickness=0, activestyle="none",
-            selectbackground=w.INK3, selectforeground=w.PAPER,
-            exportselection=False, takefocus=0,
+        self.listing = w.SessionList(
+            self.side, page=page, command=self._on_pick, width=self.LIST_W - 12
         )
         self.listing.pack(fill="both", expand=True, padx=(0, 12))
-        self.listing.bind("<<ListboxSelect>>", self._on_pick)
 
+        # The two tools sit flush with the list above them: same right inset,
+        # and the folder button takes the room the dustbin does not, so the
+        # pair reads as one strip rather than two stray chips.
         tools = tk.Frame(self.side, bg=page)
-        tools.pack(fill="x", padx=(0, 12), pady=(10, 0))
-        self.btn_folder = w.Pill(
-            tools, "📂  Dossier", self._open_folder, page=page,
-            fill=w.INK2, fg=w.SOFT, height=30,
-        )
-        self.btn_folder.pack(side="left", fill="x", expand=True)
+        tools.pack(fill="x", padx=(0, 12), pady=(10, 2))
         self.btn_delete = w.Pill(
             tools, "🗑", self._delete, page=page,
-            fill=w.INK2, fg=w.SOFT, height=30, width=44, pad=0,
+            fill=w.INK2, fg=w.SOFT, height=30, width=40, pad=0,
         )
-        self.btn_delete.pack(side="left", padx=(8, 0))
+        self.btn_delete.pack(side="right")
+        self.btn_folder = w.Pill(
+            tools, "📂  Dossier", self._open_folder, page=page,
+            fill=w.INK2, fg=w.SOFT, height=30, align="center",
+        )
+        self.btn_folder.pack(side="left", fill="x", expand=True, padx=(0, 8))
 
         self.txt = tk.Text(
             self, bg=page, fg=w.PAPER, relief="flat", bd=0, highlightthickness=0,
@@ -261,8 +260,9 @@ class ArchiveView(tk.Frame):
             "trad", font=body, foreground=w.mix(w.PAGE, w.PAPER, 0.74), spacing3=8
         )
         self.txt.tag_configure("empty", font=small, foreground=w.SOFT)
-        self.listing.configure(font=tkfont.Font(font=("Segoe UI", max(9, self.size - 2))))
-        self.q.configure(font=tkfont.Font(font=("Segoe UI", max(9, self.size - 2))))
+        # The list keeps a compact size of its own: it is a sidebar of names,
+        # not body text, and following the reading size made it enormous.
+        self.q.configure(font=tkfont.Font(font=("Segoe UI", 10)))
         if self.current is not None:
             self._render()
 
@@ -280,10 +280,10 @@ class ArchiveView(tk.Frame):
             (i for i, s in enumerate(self._shown()) if s.stamp == keep), 0
         )
         if self._shown():
-            self.listing.selection_clear(0, "end")
-            self.listing.selection_set(pick)
+            self.listing.select(pick)
             self.current = self._shown()[pick]
         else:
+            self.listing.select(None)
             self.current = None
         self._render()
 
@@ -298,13 +298,14 @@ class ArchiveView(tk.Frame):
         ]
 
     def _fill_list(self) -> None:
-        self.listing.delete(0, "end")
+        rows = []
         for s in self._shown():
             hits = (
                 sum(1 for e in s.entries if e.matches(self._needle))
                 if self._needle else len(s.entries)
             )
-            self.listing.insert("end", f" {s.title} · {hits}")
+            rows.append((s.title, str(hits)))
+        self.listing.set_items(rows)
 
     # --------------------------------------------------------------- events
 
@@ -327,18 +328,19 @@ class ArchiveView(tk.Frame):
         self._fill_list()
         shown = self._shown()
         if shown:
-            self.listing.selection_clear(0, "end")
-            self.listing.selection_set(0)
+            self.listing.select(0)
             self.current = shown[0]
         else:
+            self.listing.select(None)
             self.current = None
         self._render()
 
-    def _on_pick(self, _ev=None) -> None:
-        sel = self.listing.curselection()
+    def _on_pick(self, index=None) -> None:
         shown = self._shown()
-        if sel and sel[0] < len(shown):
-            self.current = shown[sel[0]]
+        if index is None:
+            index = self.listing.index()
+        if index is not None and index < len(shown):
+            self.current = shown[index]
             self._render()
 
     def _delete(self) -> None:
@@ -347,30 +349,24 @@ class ArchiveView(tk.Frame):
         if s is None:
             return
         if self.busy_stamp is not None and self.busy_stamp() == s.stamp:
-            messagebox.showinfo(
-                "Cours en cours",
-                "Ce cours est en train d’être transcrit. Arrête la session "
-                "avant de le supprimer.",
-                parent=self,
-            )
+            w.ask(self, "Cours en cours",
+                  "Ce cours est en train d’être transcrit. Arrête la session "
+                  "avant de le supprimer.", ok="Compris", cancel=None)
             return
         n = len(s.entries)
         phrases = "une phrase" if n == 1 else "%d phrases" % n
-        if not messagebox.askyesno(
-            "Supprimer ce cours ?",
-            "« %s » et ses %s partiront à la corbeille.\n\n"
+        if not w.ask(
+            self, "Supprimer ce cours ?",
+            "« %s » et ses %s partiront à la corbeille. "
             "Tu pourras les restaurer depuis la corbeille de Windows."
             % (s.title, phrases),
-            parent=self, icon="warning", default="no",
+            ok="Supprimer", cancel="Annuler", danger=True,
         ):
             return
         if not to_trash(s.path):
-            messagebox.showerror(
-                "Suppression impossible",
-                "Le dossier n’a pas pu être mis à la corbeille. "
-                "Il est peut-être ouvert ailleurs.",
-                parent=self,
-            )
+            w.ask(self, "Suppression impossible",
+                  "Le dossier n’a pas pu être mis à la corbeille. "
+                  "Il est peut-être ouvert ailleurs.", ok="Fermer", cancel=None)
             return
         # Land on the neighbour rather than jumping back to the newest.
         order = self._shown()

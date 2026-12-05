@@ -561,6 +561,7 @@ class SettingsWindow(tk.Toplevel):
         self.on_close = on_close
         self.title("Réglages des sous-titres")
         w.apply_icon(self)
+        w.dress_titlebar(self)
         self.configure(bg=w.PAGE)
         self.resizable(False, False)
         self.attributes("-topmost", True)

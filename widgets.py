@@ -28,16 +28,30 @@ PAPER = "#f3efe8"    # warm off-white body text
 PAPER2 = "#d9d4ca"
 SOFT = "#9a98a3"     # secondary text
 FAINT = "#6a6874"
-ACC1 = "#ff8a4c"     # gradient start
-ACC2 = "#ff4f6d"     # gradient end
-ACC3 = "#c03dff"
-ACCENT = "#ff7a45"
-POS = "#4ade80"
-NEG = "#ff6b81"
-WARN = "#fbbf24"
+# The accent follows the copy, like the executable's name does: red for the
+# stable one, blue for the research one, so a glance at any window says which
+# is running. Muted on purpose -- the previous orange-to-pink gradient was
+# fully saturated and read as a warning, not as a button.
+_IS_BETA = "beta" in os.path.basename(
+    os.path.dirname(os.path.abspath(__file__))
+).lower()
+
+if _IS_BETA:
+    ACCENT = "#5386cf"       # soft blue
+    ACC1, ACC2 = "#5f90d6", "#436fb8"
+    COMP = "#d6a65f"         # its complement, for secondary emphasis
+else:
+    ACCENT = "#cf5a53"       # soft red
+    ACC1, ACC2 = "#d6665f", "#b8443e"
+    COMP = "#53a8a0"         # its complement
+
+ACC3 = COMP
+POS = "#5fbf86"
+NEG = "#d6665f"
+WARN = "#d6b05f"
 
 GRAD = (ACC1, ACC2)
-GRAD_STOP = (NEG, "#ff3d7f")
+GRAD_STOP = ("#c25a63", "#a8454e")   # the stop button: red, but not alarm red
 
 
 def ui_font(size: int, weight: str = "normal") -> tuple:
@@ -67,6 +81,64 @@ def shade(color: str, amount: float) -> str:
 
 
 # ------------------------------------------------------------------ shapes
+
+
+_ROUND_CACHE: dict = {}
+_SS = 4  # supersampling factor: draw at 4x, shrink with a good filter
+
+
+def rounded_photo(width: int, height: int, radius: int,
+                  colors: tuple[str, str], page: str,
+                  border: str | None = None):
+    """A rounded rectangle as an antialiased image, cached by its look.
+
+    Tk's canvas has no antialiasing, so the old approach -- paint the corners
+    out with page-coloured polygons -- produced visibly stepped edges on every
+    button. Drawing at four times the size and shrinking with a Lanczos filter
+    costs one image per distinct appearance and removes the staircase.
+
+    Returns None when Pillow is unavailable, so callers keep their old path.
+    """
+    key = (width, height, radius, colors, page, border)
+    hit = _ROUND_CACHE.get(key)
+    if hit is not None:
+        return hit
+    try:
+        from PIL import Image, ImageDraw, ImageTk
+    except Exception:
+        return None
+    if width < 1 or height < 1:
+        return None
+
+    ss = _SS
+    big = (width * ss, height * ss)
+    c0, c1 = colors
+    if c0 == c1:
+        fill = Image.new("RGB", big, c0)
+    else:
+        # A one-pixel-tall ramp stretched across the width: the same left-to
+        # right gradient the canvas version drew line by line.
+        ramp = Image.new("RGB", (width, 1))
+        ramp.putdata([_rgb(mix(c0, c1, x / max(1, width - 1))) for x in range(width)])
+        fill = ramp.resize(big, Image.BILINEAR)
+
+    mask = Image.new("L", big, 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        [0, 0, big[0] - 1, big[1] - 1], radius=max(0, radius) * ss, fill=255
+    )
+    out = Image.composite(fill, Image.new("RGB", big, page), mask)
+    if border:
+        ImageDraw.Draw(out).rounded_rectangle(
+            [ss // 2, ss // 2, big[0] - 1 - ss // 2, big[1] - 1 - ss // 2],
+            radius=max(0, radius) * ss, outline=border, width=ss,
+        )
+    photo = ImageTk.PhotoImage(out.resize((width, height), Image.LANCZOS))
+    if len(_ROUND_CACHE) > 500:
+        # Resizing a card walks through many sizes; the cache is a speed aid,
+        # not a store, so dropping it wholesale is the cheap bound.
+        _ROUND_CACHE.clear()
+    _ROUND_CACHE[key] = photo
+    return photo
 
 
 def carve_corners(cv: tk.Canvas, w: int, h: int, r: int, page: str) -> None:
@@ -111,6 +183,38 @@ def apply_icon(win) -> None:
             win.iconbitmap(ico)
     except Exception:
         pass
+
+
+def dress_titlebar(win, page: str = None) -> None:
+    """Paint Windows' own title bar in the app's colour.
+
+    The white caption was the loudest thing on screen. The alternative --
+    `overrideredirect` plus hand-drawn buttons -- costs snapping, resizing,
+    and the taskbar preview; DWM lets the real caption be recoloured, which
+    gives the integrated look while Windows keeps doing its job.
+
+    DWMWA_CAPTION_COLOR needs Windows 11 (build 22000+); on anything older
+    only the dark-mode flag applies, which is still better than white.
+    """
+    import ctypes
+
+    page = page or PAGE
+    try:
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
+        dwm = ctypes.windll.dwmapi.DwmSetWindowAttribute
+        r, g, b = _rgb(page)
+        colorref = ctypes.c_int(b << 16 | g << 8 | r)  # DWM wants 0x00BBGGRR
+        for attr, value in (
+            (20, ctypes.c_int(1)),                 # immersive dark mode
+            (35, colorref),                        # caption colour
+            (34, colorref),                        # border colour
+            (36, ctypes.c_int(0x00EFEFEF)),        # caption text
+        ):
+            dwm(ctypes.c_void_p(hwnd), ctypes.c_int(attr),
+                ctypes.byref(value), ctypes.sizeof(value))
+    except Exception:
+        pass  # not Windows, or an older build: leave the caption alone
 
 
 def round_points(x1: float, y1: float, x2: float, y2: float, r: float) -> list[float]:
@@ -158,14 +262,19 @@ class Panel(tk.Canvas):
     def _redraw(self, ev: tk.Event) -> None:
         w, h = ev.width, ev.height
         self.delete("shape")
-        self.create_polygon(
-            round_points(1, 1, w - 1, h - 1, self.radius),
-            fill=self.fill,
-            outline=self.border or self.fill,
-            smooth=True,
-            splinesteps=16,
-            tags="shape",
-        )
+        self._img = rounded_photo(w, h, self.radius, (self.fill, self.fill),
+                                  self.page, border=self.border)
+        if self._img is not None:
+            self.create_image(0, 0, image=self._img, anchor="nw", tags="shape")
+        else:
+            self.create_polygon(
+                round_points(1, 1, w - 1, h - 1, self.radius),
+                fill=self.fill,
+                outline=self.border or self.fill,
+                smooth=True,
+                splinesteps=16,
+                tags="shape",
+            )
         self.tag_lower("shape")
         p = self._pad
         self.coords(self._win, p, p)
@@ -234,17 +343,23 @@ class Pill(tk.Canvas):
         grad = self._grad or (self._fill, self._fill)
         if not self._enabled:
             return tuple(mix(c, INK2, 0.62) for c in grad)  # type: ignore[return-value]
+        # Gentle: +13 % on a fully saturated gradient flashed. These values
+        # were chosen by looking at them, on the muted palette above.
         if self._down:
-            return tuple(shade(c, -0.10) for c in grad)  # type: ignore[return-value]
+            return tuple(shade(c, -0.07) for c in grad)  # type: ignore[return-value]
         if self._hover:
-            return tuple(shade(c, 0.13) for c in grad)  # type: ignore[return-value]
+            return tuple(shade(c, 0.07) for c in grad)  # type: ignore[return-value]
         return grad  # type: ignore[return-value]
 
     def _draw(self) -> None:
         self.delete("all")
         w, h = self._pw, self._ph
-        paint_gradient(self, w, h, self._colors())
-        carve_corners(self, w, h, self._radius, self.page)
+        self._img = rounded_photo(w, h, self._radius, self._colors(), self.page)
+        if self._img is not None:
+            self.create_image(0, 0, image=self._img, anchor="nw")
+        else:  # no Pillow: the old, stepped path still works
+            paint_gradient(self, w, h, self._colors())
+            carve_corners(self, w, h, self._radius, self.page)
         fg = self._fg if self._enabled else FAINT
         if self._align == "left":
             self.create_text(
@@ -682,7 +797,9 @@ GRID_COLORS = [
     ("Orange", "#ff7a45"),
     ("Ambre", "#fbbf24"),
 ]
-GRID_DEFAULT = GRID_COLORS[0][1]
+# The backdrop starts on the copy's own accent, so the window announces
+# which build it is before a single word is read.
+GRID_DEFAULT = ACCENT
 
 
 
@@ -1032,6 +1149,440 @@ class Swatches(tk.Canvas):
     def set(self, value: str) -> None:
         self._value = value
         self._draw()
+
+
+_WHEEL_CACHE: dict = {}
+
+
+def wheel_image(size: int, value: float = 0.92):
+    """An HSV colour wheel: angle is hue, distance from centre is saturation.
+
+    Drawn at twice the size and shrunk, so the rim is smooth rather than
+    stepped. Built once per size and kept, since it never changes.
+    """
+    key = (size, round(value, 3))
+    hit = _WHEEL_CACHE.get(key)
+    if hit is not None:
+        return hit
+    try:
+        import colorsys
+
+        from PIL import Image, ImageTk
+    except Exception:
+        return None
+    ss = 2
+    n = size * ss
+    img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    px = img.load()
+    c = n / 2.0
+    for y in range(n):
+        dy = y - c + 0.5
+        for x in range(n):
+            dx = x - c + 0.5
+            r = math.hypot(dx, dy) / c
+            if r > 1.0:
+                continue
+            h = (math.atan2(dy, dx) / (2 * math.pi)) % 1.0
+            rr, gg, bb = colorsys.hsv_to_rgb(h, min(1.0, r), value)
+            px[x, y] = (int(rr * 255), int(gg * 255), int(bb * 255), 255)
+    photo = ImageTk.PhotoImage(img.resize((size, size), Image.LANCZOS))
+    _WHEEL_CACHE[key] = photo
+    return photo
+
+
+def wheel_color(size: int, x: float, y: float, value: float = 0.92) -> str | None:
+    """The colour the wheel shows at a point, or None outside the disc."""
+    import colorsys
+
+    c = size / 2.0
+    dx, dy = x - c, y - c
+    r = math.hypot(dx, dy) / c
+    if r > 1.0:
+        return None
+    h = (math.atan2(dy, dx) / (2 * math.pi)) % 1.0
+    rr, gg, bb = colorsys.hsv_to_rgb(h, min(1.0, r), value)
+    return _hex((rr * 255, gg * 255, bb * 255))
+
+
+class ColorPopup(tk.Toplevel):
+    """A bare panel holding a colour wheel and a row of presets.
+
+    Not a settings window: no caption, no taskbar entry, no title. It opens
+    under the dot that summoned it and leaves on Escape, on a click outside,
+    or as soon as a colour is chosen -- the whole point is to cost no screen
+    space, which a row of eight permanent swatches did.
+    """
+
+    SIZE = 150
+    PAD = 12
+
+    def __init__(self, parent, value: str, command, presets, page: str = PAGE):
+        super().__init__(parent)
+        self.command = command
+        self.presets = presets
+        self._value = value
+        self.overrideredirect(True)
+        self.configure(bg=page)
+        try:
+            self.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+
+        size, pad = self.SIZE, self.PAD
+        dot, gap = 13, 7
+        rowh = dot + 14
+        wide = size + 2 * pad
+        high = size + 2 * pad + rowh
+
+        self.cv = tk.Canvas(self, bg=page, highlightthickness=0, bd=0,
+                            width=wide, height=high, cursor="crosshair")
+        self.cv.pack()
+        self._card = rounded_photo(wide, high, 14, (INK, INK), page, border=HAIR)
+        if self._card is not None:
+            self.cv.create_image(0, 0, image=self._card, anchor="nw")
+        self._wheel = wheel_image(size)
+        if self._wheel is not None:
+            self.cv.create_image(pad, pad, image=self._wheel, anchor="nw")
+
+        y = pad + size + rowh // 2
+        self._spots = []
+        total = len(presets) * (dot + gap) - gap
+        x0 = (wide - total) / 2 + dot / 2
+        for i, (_name, col) in enumerate(presets):
+            cx = x0 + i * (dot + gap)
+            self.cv.create_oval(cx - dot / 2, y - dot / 2, cx + dot / 2, y + dot / 2,
+                                fill=col, outline=col)
+            self._spots.append((cx, y, col))
+
+        self.cv.bind("<Button-1>", self._pick)
+        self.cv.bind("<B1-Motion>", self._drag)
+        self.bind("<Escape>", lambda _e: self.close())
+        self.bind("<FocusOut>", lambda _e: self.close())
+        self.after(10, self._take_focus)
+
+    def _take_focus(self) -> None:
+        try:
+            self.focus_force()
+        except tk.TclError:
+            pass
+
+    def place_under(self, widget) -> None:
+        widget.update_idletasks()
+        x = widget.winfo_rootx()
+        y = widget.winfo_rooty() + widget.winfo_height() + 6
+        self.geometry("+%d+%d" % (int(x), int(y)))
+
+    def _hit(self, ev) -> str | None:
+        for cx, cy, col in self._spots:
+            if abs(ev.x - cx) <= 9 and abs(ev.y - cy) <= 9:
+                return col
+        return wheel_color(self.SIZE, ev.x - self.PAD, ev.y - self.PAD)
+
+    def _drag(self, ev) -> None:
+        col = wheel_color(self.SIZE, ev.x - self.PAD, ev.y - self.PAD)
+        if col and self.command is not None:
+            self.command(col)   # live preview while the finger moves
+
+    def _pick(self, ev) -> None:
+        col = self._hit(ev)
+        if col is None:
+            self.close()
+            return
+        if self.command is not None:
+            self.command(col)
+        self.close()
+
+    def close(self) -> None:
+        try:
+            self.destroy()
+        except tk.TclError:
+            pass
+
+
+class ColorDot(tk.Canvas):
+    """One dot showing the current colour; opens the wheel when clicked."""
+
+    def __init__(self, parent, value: str, *, page: str = PAGE, command=None,
+                 presets=None, height: int = 32, label: str = "") -> None:
+        self._value = value
+        self.command = command
+        self.presets = presets if presets is not None else GRID_COLORS
+        self._h = height
+        self._hover = False
+        self._popup = None
+        self._label = label
+        self._font = tkfont.Font(font=("Segoe UI", 9))
+        width = 30 + (self._font.measure(label) + 8 if label else 0)
+        super().__init__(parent, bg=page, highlightthickness=0, bd=0,
+                         width=width, height=height, cursor="hand2")
+        self.page = page
+        # Not `self._w`: tkinter's Misc keeps the widget's Tk pathname there,
+        # and overwriting it makes every later canvas call fail with
+        # "invalid command name".
+        self._width = width
+        self.bind("<Button-1>", lambda _e: self.open())
+        self.bind("<Enter>", lambda _e: self._set_hover(True))
+        self.bind("<Leave>", lambda _e: self._set_hover(False))
+        self._draw()
+
+    def _set_hover(self, on: bool) -> None:
+        self._hover = on
+        self._draw()
+
+    def _draw(self) -> None:
+        self.delete("all")
+        cy = self._h // 2
+        cx = 15
+        r = 8.0 if self._hover else 7.0
+        ring = mix(self.page, self._value, 0.55 if self._hover else 0.35)
+        self.create_oval(cx - r - 4, cy - r - 4, cx + r + 4, cy + r + 4, outline=ring)
+        self.create_oval(cx - r, cy - r, cx + r, cy + r,
+                         fill=self._value, outline=self._value)
+        if self._label:
+            self.create_text(30, cy, text=self._label, fill=SOFT,
+                             font=self._font, anchor="w")
+
+    def open(self) -> None:
+        if self._popup is not None and self._popup.winfo_exists():
+            self._popup.close()
+            self._popup = None
+            return
+        self._popup = ColorPopup(self.winfo_toplevel(), self._value,
+                                 self._chosen, self.presets, page=self.page)
+        self._popup.place_under(self)
+
+    def _chosen(self, color: str) -> None:
+        self._value = color
+        self._draw()
+        if self.command is not None:
+            self.command(color)
+
+    def get(self) -> str:
+        return self._value
+
+    def set(self, value: str) -> None:
+        self._value = value
+        self._draw()
+
+
+class SessionList(tk.Canvas):
+    """A scrolling list of past lectures, drawn rather than listed.
+
+    A `tk.Listbox` cannot round a selection, cannot show a hover state and
+    cannot put a second, quieter column on the same row -- it paints a flat
+    blue-grey slab and nothing else. Rows here are canvas items, which costs
+    a redraw per change and buys the look of a conversation list.
+    """
+
+    ROW = 32
+    PAD = 10
+
+    def __init__(self, parent: tk.Misc, *, page: str = PAGE, command=None,
+                 width: int = 240) -> None:
+        super().__init__(parent, bg=page, highlightthickness=0, bd=0,
+                         width=width, takefocus=0)
+        self.page = page
+        self.command = command
+        self._items: list[tuple[str, str]] = []
+        self._sel: int | None = None
+        self._hover: int | None = None
+        self._font = tkfont.Font(font=("Segoe UI", 10))
+        self._meta = tkfont.Font(font=("Segoe UI", 8))
+        self._top = 0.0
+        self.bind("<Configure>", lambda _e: self._draw())
+        self.bind("<Motion>", self._on_motion)
+        self.bind("<Leave>", lambda _e: self._leave())
+        self.bind("<Button-1>", self._on_click)
+        self.bind("<MouseWheel>", self._on_wheel)
+
+    # -- data
+
+    def set_items(self, items: list[tuple[str, str]]) -> None:
+        self._items = list(items)
+        if self._sel is not None and self._sel >= len(self._items):
+            self._sel = None
+        self._draw()
+
+    def select(self, index: int | None, notify: bool = False) -> None:
+        if index is not None and not (0 <= index < len(self._items)):
+            index = None
+        self._sel = index
+        self._scroll_into_view()
+        self._draw()
+        if notify and index is not None and self.command is not None:
+            self.command(index)
+
+    def index(self) -> int | None:
+        return self._sel
+
+    # -- geometry
+
+    def _row_at(self, y: float) -> int | None:
+        i = int((y + self._top) // self.ROW)
+        return i if 0 <= i < len(self._items) else None
+
+    def _max_top(self) -> float:
+        return max(0.0, len(self._items) * self.ROW - self.winfo_height())
+
+    def _scroll_into_view(self) -> None:
+        if self._sel is None:
+            return
+        top, bottom = self._sel * self.ROW, (self._sel + 1) * self.ROW
+        if top < self._top:
+            self._top = float(top)
+        elif bottom > self._top + self.winfo_height():
+            self._top = float(bottom - self.winfo_height())
+
+    # -- painting
+
+    def _draw(self) -> None:
+        self.delete("all")
+        width = max(1, self.winfo_width())
+        self._top = max(0.0, min(self._top, self._max_top()))
+        first = max(0, int(self._top // self.ROW))
+        last = min(len(self._items), first + int(self.winfo_height() // self.ROW) + 2)
+        for i in range(first, last):
+            label, meta = self._items[i]
+            y = i * self.ROW - self._top
+            chosen, lit = i == self._sel, i == self._hover
+            if chosen or lit:
+                back = INK3 if chosen else INK2
+                img = rounded_photo(width - 4, self.ROW - 4, 8, (back, back), self.page)
+                if img is not None:
+                    self._keep(img)
+                    self.create_image(2, y + 2, image=img, anchor="nw")
+                else:
+                    self.create_rectangle(2, y + 2, width - 2, y + self.ROW - 2,
+                                          fill=back, outline=back)
+            if chosen:
+                self.create_rectangle(4, y + 9, 6, y + self.ROW - 9,
+                                      fill=ACCENT, outline=ACCENT)
+            ink = PAPER if chosen else PAPER2
+            room = width - 24 - self._meta.measure(meta) - 10
+            self.create_text(12, y + self.ROW / 2, text=self._elide(label, room),
+                             fill=ink, font=self._font, anchor="w")
+            if meta:
+                self.create_text(width - 12, y + self.ROW / 2, text=meta,
+                                 fill=FAINT if not chosen else SOFT,
+                                 font=self._meta, anchor="e")
+
+    def _keep(self, img) -> None:
+        # Canvas images are weakly held; the row cache keeps them alive.
+        if not hasattr(self, "_imgs"):
+            self._imgs = []
+        self._imgs = (self._imgs + [img])[-80:]
+
+    def _elide(self, text: str, room: int) -> str:
+        if room <= 0 or self._font.measure(text) <= room:
+            return text
+        while text and self._font.measure(text + "…") > room:
+            text = text[:-1]
+        return text + "…"
+
+    # -- events
+
+    def _on_motion(self, ev) -> None:
+        i = self._row_at(ev.y)
+        if i != self._hover:
+            self._hover = i
+            self.configure(cursor="hand2" if i is not None else "arrow")
+            self._draw()
+
+    def _leave(self) -> None:
+        if self._hover is not None:
+            self._hover = None
+            self._draw()
+
+    def _on_click(self, ev) -> None:
+        i = self._row_at(ev.y)
+        if i is None:
+            return
+        self._sel = i
+        self._draw()
+        if self.command is not None:
+            self.command(i)
+
+    def _on_wheel(self, ev) -> None:
+        self._top = max(0.0, min(self._top - ev.delta / 3.0, self._max_top()))
+        self._draw()
+
+
+def ask(parent, title: str, body: str, *, ok: str = "Confirmer",
+        cancel: str | None = "Annuler", danger: bool = False,
+        page: str = PAGE) -> bool:
+    """A confirmation drawn in the app's own skin, not Windows'.
+
+    `messagebox` opens a system dialog: white, square, another typeface, and
+    its own icon -- it reads as if a different programme had spoken. This is
+    the same card as everywhere else, modal over the parent, returning True
+    only when the confirming button is pressed.
+
+    Pass cancel=None for a plain notice with a single button.
+    """
+    win = tk.Toplevel(parent)
+    win.overrideredirect(True)
+    win.configure(bg=page)
+    win.transient(parent.winfo_toplevel())
+    result = {"ok": False}
+
+    wide, pad = 380, 20
+    head = tkfont.Font(font=("Segoe UI Semibold", 11))
+    text = tkfont.Font(font=("Segoe UI", 10))
+    lines, line = [], ""
+    for word in body.split():
+        trial = (line + " " + word).strip()
+        if text.measure(trial) > wide - 2 * pad:
+            lines.append(line)
+            line = word
+        else:
+            line = trial
+    lines.append(line)
+    high = pad + 22 + 8 + len(lines) * (text.metrics("linespace") + 3) + 16 + 36 + pad
+
+    cv = tk.Canvas(win, bg=page, highlightthickness=0, bd=0, width=wide, height=high)
+    cv.pack()
+    card = rounded_photo(wide, high, 14, (INK, INK), page, border=HAIR)
+    if card is not None:
+        cv.create_image(0, 0, image=card, anchor="nw")
+        cv._card = card  # keep it alive
+    cv.create_text(pad, pad + 4, text=title, fill=PAPER, font=head, anchor="nw")
+    y = pad + 22 + 8
+    for ln in lines:
+        cv.create_text(pad, y, text=ln, fill=SOFT, font=text, anchor="nw")
+        y += text.metrics("linespace") + 3
+
+    def close(value: bool) -> None:
+        result["ok"] = value
+        try:
+            win.grab_release()
+        except tk.TclError:
+            pass
+        win.destroy()
+
+    row = tk.Frame(win, bg=INK)
+    cv.create_window(wide - pad, high - pad - 18, window=row, anchor="e")
+    if cancel:
+        Pill(row, cancel, lambda: close(False), page=INK, fill=INK3, fg=SOFT,
+             height=32, pad=16, font=("Segoe UI", 9, "bold")).pack(side="left",
+                                                                   padx=(0, 8))
+    Pill(row, ok, lambda: close(True), page=INK,
+         grad=GRAD_STOP if danger else GRAD, fg="#ffffff", height=32, pad=18,
+         font=("Segoe UI", 9, "bold")).pack(side="left")
+
+    win.bind("<Escape>", lambda _e: close(False))
+    win.bind("<Return>", lambda _e: close(True))
+    win.update_idletasks()
+    root = parent.winfo_toplevel()
+    x = root.winfo_rootx() + (root.winfo_width() - wide) // 2
+    y = root.winfo_rooty() + (root.winfo_height() - high) // 3
+    win.geometry("+%d+%d" % (max(0, x), max(0, y)))
+    try:
+        win.grab_set()
+        win.focus_force()
+    except tk.TclError:
+        pass
+    parent.wait_window(win)
+    return result["ok"]
 
 
 # ----------------------------------------------------------------- typing

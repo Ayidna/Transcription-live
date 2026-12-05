@@ -13,7 +13,7 @@ import time
 import tkinter as tk
 from dataclasses import dataclass
 from datetime import datetime
-from tkinter import ttk, messagebox
+from tkinter import ttk
 from tkinter import font as tkfont
 
 import archive
@@ -164,6 +164,10 @@ class App(tk.Tk):
         super().__init__()
         self.title(f"{APP_NAME} — transcription & traduction en direct")
         self._wear_icon()
+        # Windows paints the caption white by default, which was the loudest
+        # thing on screen. Recolouring the real caption keeps snapping,
+        # resizing and the taskbar preview, unlike a hand-drawn one.
+        w.dress_titlebar(self)
         self.geometry("1140x760")
         # Low enough to park the window in a corner next to the video.
         self.minsize(340, 220)
@@ -174,6 +178,13 @@ class App(tk.Tk):
         self.transcriber = None
         self.translator = None
         self.loaded_model: str | None = None
+        # Loading Whisper takes seconds, and until now it happened inside the
+        # first Démarrer: the user pressed start and waited, every time. The
+        # model can be fetched beforehand instead; the lock keeps a preload
+        # and a start from loading the same weights twice at once.
+        self.model_lock = threading.Lock()
+        self.model_load_s: float | None = None
+        self._preloading = False
         self.running = False
         self.want_translate = False
         self.overlay = None
@@ -267,14 +278,17 @@ class App(tk.Tk):
 
         # ---- title row
         title_font = ("Segoe UI Semibold", 15)
-        self._title_w = tkfont.Font(font=title_font).measure("cours-live")
+        # The heading was still hard-coded to the old project name, which the
+        # folder rename had made wrong. It follows APP_NAME like everything
+        # else that names this copy.
+        self._title_w = tkfont.Font(font=title_font).measure(APP_NAME)
         self.it_title = self.bg.create_text(
-            0, 0, anchor="w", text="cours-live", fill=w.PAPER, font=title_font,
+            0, 0, anchor="w", text=APP_NAME, fill=w.PAPER, font=title_font,
             tags="fg",
         )
         self.it_sub = self.bg.create_text(
-            0, 0, anchor="w", text="sous-titres en direct", fill=w.SOFT,
-            font=("Segoe UI", 10), tags="fg",
+            0, 0, anchor="w", text="transcris ta conversation, en direct",
+            fill=w.SOFT, font=("Segoe UI", 10), tags="fg",
         )
         self.it_lang = self.bg.create_text(
             0, 0, anchor="e", text="", fill=w.SOFT, font=("Segoe UI", 9), tags="fg"
@@ -310,8 +324,16 @@ class App(tk.Tk):
         col = tk.Frame(bar, bg=w.INK)
         col.pack(side="left", padx=(0, 18))
         w.caption(col, "modèle", page=w.INK).pack(anchor="w", pady=(0, 5))
-        self.cb_model = w.Select(col, page=w.INK, width=185)
-        self.cb_model.pack(anchor="w")
+        row = tk.Frame(col, bg=w.INK)
+        row.pack(anchor="w")
+        self.cb_model = w.Select(row, page=w.INK, width=185,
+                                 on_change=self._model_chosen)
+        self.cb_model.pack(side="left")
+        self.btn_preload = w.Pill(
+            row, "⤓", self.preload_model, page=w.INK, fill=w.INK2, fg=w.SOFT,
+            width=34, height=34, font=("Segoe UI", 11),
+        )
+        self.btn_preload.pack(side="left", padx=(6, 0))
         self._fill_models()
 
         col = tk.Frame(bar, bg=w.INK)
@@ -375,9 +397,12 @@ class App(tk.Tk):
             self.bg, "Au premier plan", self.var_top, page=w.PAGE,
             command=self._apply_topmost,
         )
-        self.sw_grid = w.Swatches(
-            self.bg, w.GRID_COLORS, self.grid_color, page=w.PAGE,
-            command=self._pick_grid_color,
+        # One dot instead of eight: the row of swatches cost a third of the
+        # chip bar to offer a choice that is made once. Clicking it opens a
+        # colour wheel that closes as soon as a colour is picked.
+        self.sw_grid = w.ColorDot(
+            self.bg, self.grid_color, page=w.PAGE,
+            command=self._pick_grid_color, presets=w.GRID_COLORS,
         )
         self.btn_smaller = w.Pill(
             self.bg, "A−", lambda: self._zoom(-2), page=w.PAGE, fill=w.INK2,
@@ -699,6 +724,46 @@ class App(tk.Tk):
         self.cb_model["values"] = labels
         self.cb_model.current(cached_idx if cached_idx is not None else 0)
 
+    def _model_chosen(self, _index: int) -> None:
+        """A different model means the measured load time no longer applies."""
+        if self._selected_model() != self.loaded_model:
+            self.model_load_s = None
+            self.btn_preload.set_enabled(not self._preloading)
+
+    def preload_model(self) -> None:
+        """Load Whisper now, so the first Démarrer is immediate.
+
+        Nothing else changes: `_run` reuses `self.transcriber` when it already
+        holds the chosen model, which is the path a preload puts it on.
+        """
+        if self.running or self._preloading:
+            return
+        model = self._selected_model()
+        if self.transcriber is not None and self.loaded_model == model:
+            self.set_status(f"{model} est déjà chargé.", w.POS)
+            return
+        self._preloading = True
+        self.btn_preload.set_enabled(False)
+        self.set_status(f"Chargement de Whisper {model}…", w.WARN)
+        threading.Thread(target=self._preload_worker, args=(model,),
+                         daemon=True).start()
+
+    def _preload_worker(self, model: str) -> None:
+        import asr
+
+        t0 = time.perf_counter()
+        try:
+            with self.model_lock:
+                if self.transcriber is None or self.loaded_model != model:
+                    self.transcriber = asr.Transcriber(model_size=model,
+                                                       language="auto")
+                    self.transcriber.context = as_hotwords(self.glossary)
+                    self.loaded_model = model
+            took = time.perf_counter() - t0
+            self.results.put(("modelready", model, took))
+        except Exception as exc:
+            self.results.put(("modelfailed", str(exc)))
+
     def _selected_model(self) -> str:
         return self.cb_model.get().split()[0] if self.cb_model.get() else MODELS[0]
 
@@ -812,11 +877,13 @@ class App(tk.Tk):
             self.gloss_win.lift()
             return
         win = tk.Toplevel(self)
+        win.configure(bg=w.PAGE)
         win.title("Glossaire")
         win.configure(bg=w.PAGE)
         win.geometry("420x440")
         win.minsize(300, 280)
         w.apply_icon(win)
+        w.dress_titlebar(win)
         self.gloss_win = win
 
         tk.Label(
@@ -1141,7 +1208,9 @@ class App(tk.Tk):
     def start(self) -> None:
         dev = self._selected_device()
         if dev is None:
-            messagebox.showwarning("cours-live", "Choisis une source audio.")
+            w.ask(self, "Aucune source choisie",
+                  "Choisis d’abord une source audio dans la liste, "
+                  "puis relance.", ok="Compris", cancel=None)
             return
         stamp = datetime.now().strftime("%Y-%m-%d_%Hh%M")
         self.session_dir = os.path.join(SESSIONS_DIR, stamp)
@@ -1173,6 +1242,7 @@ class App(tk.Tk):
         self.btn_start.set_text("⏹   Arrêter")
         for sel in (self.cb_device, self.cb_model, self.cb_lang, self.cb_target):
             sel.configure(state="disabled")
+        self.btn_preload.set_enabled(False)
         # The translator is loaded once at start, so neither the chip nor the
         # target language can move now.
         self.tg_translate.set_enabled(False)
@@ -1226,9 +1296,16 @@ class App(tk.Tk):
                 )
                 import asr
 
-                self.transcriber = asr.Transcriber(model_size=model, language=lang)
-                self.transcriber.context = as_hotwords(self.glossary)
-                self.loaded_model = model
+                t0 = time.perf_counter()
+                with self.model_lock:
+                    if self.transcriber is None or self.loaded_model != model:
+                        self.transcriber = asr.Transcriber(model_size=model,
+                                                           language=lang)
+                        self.transcriber.context = as_hotwords(self.glossary)
+                        self.loaded_model = model
+                self.results.put(("modelready", model, time.perf_counter() - t0))
+                self.transcriber.requested = lang
+                self.transcriber.locked = None if lang == "auto" else lang
             else:
                 self.transcriber.requested = lang
                 self.transcriber.locked = None if lang == "auto" else lang
@@ -1420,6 +1497,7 @@ class App(tk.Tk):
             state="readonly" if self.var_translate.get() else "disabled"
         )
         self.tg_translate.set_enabled(True)
+        self.btn_preload.set_enabled(not self._preloading)
         self.wave.clear()
         self._draw_dot(w.FAINT)
         n = len(self.lines)
@@ -1451,6 +1529,23 @@ class App(tk.Tk):
                     )
                 elif kind == "trad_final":
                     self._settle(payload[0], payload[1])
+                elif kind == "modelready":
+                    model, took = payload
+                    self.model_load_s = float(took)
+                    self._preloading = False
+                    self.btn_preload.set_enabled(not self.running)
+                    if not self.running:
+                        self.set_status(
+                            f"{model} prêt · chargé en {took:.1f} s. "
+                            "Démarrer sera immédiat.", w.POS
+                        )
+                    self.bg.itemconfigure(
+                        self.it_stats, text=f"modèle chargé en {took:.1f} s"
+                    )
+                elif kind == "modelfailed":
+                    self._preloading = False
+                    self.btn_preload.set_enabled(True)
+                    self.set_status(f"Chargement impossible : {payload[0]}", w.NEG)
                 elif kind == "status":
                     self.set_status(payload[0], payload[1])
                 elif kind == "error":
@@ -1507,7 +1602,8 @@ class App(tk.Tk):
             else:
                 subprocess.Popen(["xdg-open", target])
         except Exception as exc:
-            messagebox.showerror("cours-live", str(exc))
+            w.ask(self, "Ouverture impossible", str(exc),
+                  ok="Fermer", cancel=None)
 
     def on_close(self) -> None:
         self._close_settings()

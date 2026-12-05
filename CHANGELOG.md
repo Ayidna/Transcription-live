@@ -1,5 +1,61 @@
 # Changelog
 
+## 2026-12-05 (7) — l'interface reprise point par point
+
+- **Plus de barre de titre blanche.** C'était l'élément le plus voyant de
+  l'écran. La solution n'est pas une barre dessinée à la main
+  (`overrideredirect`), qui coûterait l'ancrage, le redimensionnement et
+  l'aperçu de la barre des tâches : DWM permet de **repeindre la vraie barre**
+  de Windows. Les trois fenêtres — principale, réglages, glossaire — la
+  portent maintenant à la couleur du fond.
+
+- **Les boutons ne sont plus crénelés.** Le canevas de Tk n'a aucun
+  antialiasing, et les coins arrondis étaient peints en polygones pleins :
+  l'escalier était inévitable. Ils sont désormais rendus par Pillow à
+  **quatre fois la taille puis réduits**, et mis en cache par apparence. Les
+  cartes en profitent aussi.
+
+- **La palette ne crie plus, et elle dit quelle copie tourne.** Le dégradé
+  orange-vers-rose était saturé à fond et se lisait comme un avertissement.
+  L'accent est maintenant **rouge sourd pour la version stable, bleu pour la
+  recherche**, dérivé du nom du dossier comme l'exécutable l'est déjà, avec
+  sa complémentaire disponible pour les accents secondaires. Le survol passe
+  de +13 % à +7 % de clarté.
+
+- **Huit pastilles deviennent une.** Le choix de couleur du fond occupait un
+  tiers de la barre pour une décision prise une fois. Un seul point l'ouvre
+  désormais en **roue chromatique** (teinte en angle, saturation en rayon),
+  dans un panneau sans cadre qui se ferme dès le choix fait. Les huit
+  préréglages y restent sous la roue.
+
+- **La liste des cours ressemble à une liste de conversations.** Un
+  `tk.Listbox` ne sait ni arrondir une sélection, ni montrer un survol, ni
+  tenir une seconde colonne discrète sur la même ligne. Les lignes sont
+  maintenant dessinées : hauteur fixe, titre tronqué proprement, compte à
+  droite en retrait, survol et sélection arrondis avec un filet d'accent. La
+  taille y est fixe et compacte — suivre la taille de lecture la rendait
+  énorme.
+
+- **Plus aucune boîte de dialogue système.** `messagebox` ouvre une fenêtre
+  blanche, carrée, dans une autre police : elle se lit comme si un autre
+  programme parlait. Les cinq cas — suppression, cours occupé, échec,
+  source manquante, ouverture impossible — passent par une carte intégrée,
+  modale, avec la touche Échap et la touche Entrée câblées.
+
+- **Le modèle se précharge.** Jusqu'ici Whisper se chargeait pendant le
+  premier Démarrer : on appuyait, puis on attendait. Un bouton à côté du
+  sélecteur le charge à l'avance et **annonce le temps que ça a pris** ; un
+  verrou empêche un préchargement et un démarrage de récupérer les mêmes
+  poids en même temps.
+
+- **L'en-tête ne mentait plus qu'à moitié.** Il affichait encore `cours-live`
+  en dur, faux depuis le renommage du dossier. Il suit `APP_NAME`, et le
+  sous-titre annonce ce que fait le programme.
+
+Sections `[24]` et `[25]` de `test_ui.py`, et la capture d'écran de contrôle
+inclut maintenant le cadre de la fenêtre, puisque la barre de titre fait
+partie de ce qui est jugé.
+
 ## 2026-12-05 (6) — un harnais de mesure, et le bug qu'il a trouvé
 
 - **`bench.py` : rejouer un audio fixe et en sortir des chiffres

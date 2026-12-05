@@ -371,12 +371,24 @@ settle(ui, 2)
 after = bg.itemcget(bg.find_withtag("grid")[0], "fill")
 check("palette appliquée", after != before, f"{before} -> {after}")
 
-ui.sw_grid._click(at(bg, 2 + 4 * (wid.Swatches.DOT + wid.Swatches.GAP) + 5, 10))
-check("clic sur une pastille", ui.grid_color == wid.GRID_COLORS[4][1],
-      ui.grid_color)
+# The swatch row became one dot plus a wheel; the preset ring inside the
+# popup is what replaces the old row, so that is what gets clicked.
+ui.sw_grid._chosen(wid.GRID_COLORS[4][1])
+check("choisir une couleur dans la roue",
+      ui.grid_color == wid.GRID_COLORS[4][1], ui.grid_color)
+check("la roue rend une couleur au centre du disque",
+      wid.wheel_color(150, 75, 40) is not None)
+check("et rien en dehors du disque",
+      wid.wheel_color(150, 2, 2) is None)
 ui._pick_grid_color(wid.GRID_DEFAULT)
 ui.sw_grid.set(wid.GRID_DEFAULT)
-check("vert par défaut", wid.GRID_DEFAULT == "#22c55e")
+# The backdrop starts on the copy's own accent -- red for the stable build,
+# blue for the research one -- so a window says which it is at a glance.
+check("le fond part sur l-accent de la copie",
+      wid.GRID_DEFAULT == wid.ACCENT, wid.GRID_DEFAULT)
+check("et cet accent depend du dossier",
+      (wid.ACCENT == "#5386cf") if wid._IS_BETA else (wid.ACCENT == "#cf5a53"),
+      "beta" if wid._IS_BETA else "stable")
 
 bg._on_motion(at(bg, 320, 24))
 check("les voisines s'allument au passage", len(bg._flares) > 0, str(len(bg._flares)))
@@ -685,8 +697,11 @@ try:
     for step in range(7):
         ui.bg._on_motion(at(ui.bg, 300 + step * 26, 150 + step * 9))
         settle(ui, 1, 0.012)
-    box = (ui.winfo_rootx(), ui.winfo_rooty(),
-           ui.winfo_rootx() + ui.winfo_width(), ui.winfo_rooty() + ui.winfo_height())
+    # Include the window frame: the title bar is part of what is being
+    # judged now that it is painted in the app's colour instead of white.
+    box = (ui.winfo_rootx() - 10, ui.winfo_rooty() - 40,
+           ui.winfo_rootx() + ui.winfo_width() + 10,
+           ui.winfo_rooty() + ui.winfo_height() + 10)
     ImageGrab.grab(bbox=box).save(os.path.join(OUT, "fenetre.png"))
 
     ui.settings_win.lift()
@@ -831,14 +846,15 @@ view = archive.ArchiveView(ui, fake_root, size=14)
 view.place(x=0, y=0, width=900, height=420)
 view.refresh()
 settle(ui, 3)
-check("la liste est remplie", view.listing.size() == 2, str(view.listing.size()))
+check("la liste est remplie", len(view.listing._items) == 2,
+      str(len(view.listing._items)))
 check("le plus récent est ouvert", view.current.stamp == "2026-03-10_09h00",
       view.current.stamp)
 shown = view.txt.get("1.0", "end")
 check("le cours s'affiche sans balises Markdown",
       "**" not in shown and ">" not in shown, shown[:70])
-view.listing.selection_clear(0, "end")
-view.listing.selection_set(1)
+# The drawn list is driven by index, not by Listbox selection commands.
+view.listing.select(1)
 view._on_pick()
 settle(ui, 2)
 check("choisir un cours dans la liste l'ouvre",
@@ -857,8 +873,9 @@ view.q.insert(0, "dériver")
 view._on_query()
 settle(ui, 2)
 check("la recherche traverse tous les cours",
-      view.listing.size() == 1 and view.current.stamp == "2026-03-09_14h05",
-      f"{view.listing.size()} cours")
+      len(view.listing._items) == 1
+      and view.current.stamp == "2026-03-09_14h05",
+      f"{len(view.listing._items)} cours")
 check("et ne garde que les phrases trouvées",
       "comment dériver" in view.txt.get("1.0", "end")
       and "链式法则" not in view.txt.get("1.0", "end"),
@@ -867,7 +884,7 @@ view.q.delete(0, "end")
 view.q.insert(0, "introuvable")
 view._on_query()
 settle(ui, 2)
-check("rien trouvé se dit", view.listing.size() == 0
+check("rien trouvé se dit", len(view.listing._items) == 0
       and "Aucune" in view.txt.get("1.0", "end"))
 asked: list = []
 view.on_open_folder = lambda p: asked.append(p)
@@ -1028,7 +1045,13 @@ _busy = {"stamp": None}
 
 
 class _Box:
-    """Stands in for tkinter.messagebox so the flow runs without a dialog."""
+    """Stands in for widgets.ask so the flow runs without opening a card.
+
+    The deletion no longer goes through tkinter's messagebox: a system dialog
+    is white, square and in another typeface, so it read as a different
+    programme speaking. One stub now covers both shapes, told apart the way
+    the real function tells them apart -- a notice has no cancel button.
+    """
 
     def __init__(self):
         self.answer = True
@@ -1036,20 +1059,18 @@ class _Box:
         self.errors = []
         self.asked = []
 
-    def askyesno(self, title, message, **kw):
-        self.asked.append(message)
+    def __call__(self, parent, title, body, *, ok="Confirmer", cancel="Annuler",
+                 danger=False, page=None):
+        if cancel is None:
+            (self.errors if "impossible" in title.lower() else self.info).append(body)
+            return True
+        self.asked.append(body)
         return self.answer
-
-    def showinfo(self, title, message, **kw):
-        self.info.append(message)
-
-    def showerror(self, title, message, **kw):
-        self.errors.append(message)
 
 
 _box = _Box()
-_real_box = archive.messagebox
-archive.messagebox = _box
+_real_box = wid.ask
+wid.ask = _box
 
 _av = archive.ArchiveView(ui, _tmp, page=wid.PAGE, size=13,
                           busy_stamp=lambda: _busy["stamp"])
@@ -1083,7 +1104,7 @@ check("et la vue se cale sur le voisin, sans erreur",
       _av.current is not None and _av.current.stamp == _left[0].stamp
       and not _box.errors)
 
-archive.messagebox = _real_box
+wid.ask = _real_box
 _av.destroy()
 _sh.rmtree(_tmp, ignore_errors=True)
 
@@ -1490,6 +1511,35 @@ check("et sans le filtre, elle passait bien",
 
 check("le chemin final, lui, la filtrait deja",
       _asr24._strip_hallucination(_JUNK24, "zh") == "")
+
+
+print("")
+print("[25] precharger le modele au lieu d-attendre Demarrer")
+
+# `ui` is long destroyed here, so this section reads the source -- the same
+# way section [22] does. What matters is that the wiring exists and that the
+# two paths able to load the weights cannot do it at the same time.
+_build25 = _inspect.getsource(app_mod.App._build_ui)
+check("un bouton de prechargement est construit",
+      "self.btn_preload = w.Pill(" in _build25)
+check("il appelle preload_model", "self.preload_model" in _build25)
+
+_pre25 = _inspect.getsource(app_mod.App._preload_worker)
+check("le prechargement mesure sa duree",
+      "perf_counter()" in _pre25 and "modelready" in _pre25)
+
+_run25 = _inspect.getsource(app_mod.App._run)
+check("le demarrage prend le meme verrou que le prechargement",
+      "with self.model_lock:" in _run25 and "with self.model_lock:" in _pre25)
+check("et il reutilise un modele deja charge",
+      "self.loaded_model != model" in _run25)
+
+_pump25 = _inspect.getsource(app_mod.App._pump)
+check("la duree de chargement est annoncee a l-ecran", "chargé en" in _pump25)
+check("un echec de chargement a son propre message", "modelfailed" in _pump25)
+check("demarrer desactive le bouton",
+      "self.btn_preload.set_enabled(False)"
+      in _inspect.getsource(app_mod.App.start))
 
 print("\nVERDICT :", "UI OK" if not failures else f"ECHECS -> {failures}")
 sys.exit(1 if failures else 0)
