@@ -1454,6 +1454,7 @@ check("la barre de titre le porte aussi",
 _ident = _inspect.getsource(app_mod._own_taskbar_identity)
 check("et l-identite de la barre des taches en decoule",
       "APP_NAME.replace" in _ident and '"cours-live.%s"' in _ident)
+print("")
 print("[23] la politique d-affichage")
 
 

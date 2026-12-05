@@ -317,7 +317,7 @@ partie de ce qui est jugé.
   **partiels** d'un tampon qui grandit. Sur un décodage **complet**, elle est
   fiable — c'est ce qui en fait une référence d'évaluation valable ici.
 
-- Section **[20]** du jeu de tests : 9 vérifications, dont le gain de 608 ms
+- Section **[20b]** du jeu de tests : 9 vérifications, dont le gain de 608 ms
   mesuré sur le comportement réel du segmenteur.
 
 ## 2026-12-05 (4) — separer les voix : essaye, mesure, non livre
