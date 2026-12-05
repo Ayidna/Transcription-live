@@ -4,11 +4,12 @@ Backend is `soundcard`: unlike PortAudio/sounddevice (whose bundled PortAudio
 19.7-devel has no loopback support), it exposes WASAPI loopback natively and
 resamples to the requested rate itself.
 
-Produces mono float32 blocks at 16 kHz and cuts them into utterances with an
-adaptive energy VAD.
+Produces mono float32 blocks at 16 kHz and cuts them into utterances: Silero
+decides what is a voice, and a turn detector decides when a sentence is over.
 """
 from __future__ import annotations
 
+import os
 import queue
 import threading
 import time
@@ -168,6 +169,109 @@ class SpeechGate:
         return self.speech
 
 
+class TurnDetector:
+    """Says whether the speaker has *finished*, not merely paused.
+
+    A silence timer cannot tell the two apart, so the app waited 900 ms for
+    every sentence to be sure. Reading back 238 utterances the app had itself
+    recorded showed what that costs: the median saved utterance holds **three
+    sentences and 54 words**, and 72.7 % of them hold two or more. NLLB was
+    therefore being handed three sentences at a time, which is the real reason
+    live translation lagged and drifted.
+
+    This is Pipecat's Smart Turn v3.2 (BSD-2): Whisper Tiny plus a linear
+    classifier, ~8 M parameters, run on the last 8 s of the sentence. It reads
+    the audio itself, not a transcript, so it hears the prosody -- which is
+    what distinguishes a finished sentence from a breath.
+
+    Measured here on 26 minutes of real lecture, against Whisper's full
+    beam-search decode of each utterance:
+
+        threshold   cuts   on a sentence end   mid-sentence   ends caught
+        0.50        244       79.9 %             20.1 %          77 %
+        0.95        193       88.6 %             11.4 %          68 %
+        0.98        133       92.5 %              7.5 %          48 %
+
+    0.95 is the default because the two errors are not symmetric: a cut in the
+    wrong place splits a sentence and is visible in the translation, while a
+    missed cut merely leaves the old 900 ms behaviour. Raise it to 0.98 to be
+    stricter still.
+
+    It fails open: with no model file, no onnxruntime or no transformers, the
+    detector simply never fires and the 900 ms rule keeps running as before.
+    """
+
+    SR = TARGET_SR
+    WINDOW = 8 * TARGET_SR     # the model takes at most 8 s
+    THRESHOLD = 0.95
+    PATH = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "models", "smart-turn", "smart-turn-v3.2-cpu.onnx",
+    )
+
+    def __init__(self) -> None:
+        self.ready = False
+        self.prob = 0.0
+        self._sess = None
+        self._fx = None
+
+    def load(self) -> bool:
+        """Load the model. Slow (it imports transformers), so call it off the
+        audio thread."""
+        if self.ready:
+            return True
+        try:
+            import onnxruntime as ort
+            from transformers import WhisperFeatureExtractor
+
+            if not os.path.exists(self.PATH):
+                return False
+            # faster-whisper's own extractor is NOT interchangeable here: it
+            # produces 801 frames instead of 800 and normalises differently,
+            # and the classifier was trained on the transformers one.
+            self._fx = WhisperFeatureExtractor(chunk_length=8)
+            opts = ort.SessionOptions()
+            opts.graph_optimization_level = (
+                ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            )
+            self._sess = ort.InferenceSession(
+                self.PATH, opts, providers=["CPUExecutionProvider"]
+            )
+            self.ready = True
+        except Exception:
+            self.ready = False
+        return self.ready
+
+    def done(self, audio: np.ndarray) -> float:
+        """Probability that the turn is over. 0.0 when unavailable."""
+        if not self.ready:
+            return 0.0
+        a = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if a.size == 0:
+            return 0.0
+        # Keep the END of the speech and pad on the LEFT, the way the model
+        # was trained: what matters is how the turn finishes.
+        a = a[-self.WINDOW :] if a.size > self.WINDOW else np.pad(
+            a, (self.WINDOW - a.size, 0), mode="constant"
+        )
+        try:
+            x = self._fx(
+                a, sampling_rate=self.SR, return_tensors="np",
+                padding="max_length", max_length=self.WINDOW,
+                truncation=True, do_normalize=True,
+            )
+            f = np.expand_dims(
+                x.input_features.squeeze(0).astype(np.float32), 0
+            )
+            # The ONNX graph already applies the sigmoid, despite the output
+            # being named "logits": this is a probability, not a logit.
+            self.prob = float(self._sess.run(None, {"input_features": f})[0][0][0])
+        except Exception:
+            self.ready = False
+            return 0.0
+        return self.prob
+
+
 class Segmenter:
     """Cuts the stream into utterances, on Silero's verdict.
 
@@ -319,6 +423,24 @@ class Segmenter:
         self._seq += 1
         return Utterance(audio=audio, start=start, end=t, seq=self._seq)
 
+    def tail(self, n: int) -> np.ndarray:
+        """The last `n` samples of the sentence in progress, newest last.
+
+        Read from another thread while the audio thread appends to `_buf`.
+        Taking a snapshot of the list first is enough: appending to a list is
+        atomic in CPython, so the worst case is missing the very last block,
+        which is 32 ms of audio the detector does not need.
+        """
+        blocks, got, out = list(self._buf), 0, []
+        for b in reversed(blocks):
+            out.append(b)
+            got += len(b)
+            if got >= n:
+                break
+        if not out:
+            return np.zeros(0, dtype=np.float32)
+        return np.concatenate(out[::-1])[-n:]
+
     def flush(self, t: float) -> Utterance | None:
         if not self.in_speech:
             return None
@@ -395,11 +517,13 @@ class Recorder:
         self.wav_path = wav_path
         self.utterances: queue.Queue[Utterance] = queue.Queue()
         self.segmenter = Segmenter()
+        self.turns = TurnDetector()
         self.stream = StreamBuffer()
         self.error: str | None = None
         self.started_at = 0.0
         self._wav: wave.Wave_write | None = None
         self._thread: threading.Thread | None = None
+        self._turn_thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._start_error: BaseException | None = None
@@ -413,6 +537,8 @@ class Recorder:
             self._wav.setframerate(TARGET_SR)
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
+        self._turn_thread = threading.Thread(target=self._watch_turns, daemon=True)
+        self._turn_thread.start()
         # soundcard opens the stream inside the thread; surface failures here.
         if not self._ready.wait(timeout):
             self.stop()
@@ -421,6 +547,34 @@ class Recorder:
             self.stop()
             raise self._start_error
         self.started_at = time.time()
+
+    def _watch_turns(self) -> None:
+        """Ask the turn detector, once, at the start of every silence.
+
+        It runs on its own thread for two reasons. The audio thread must never
+        block -- 80 ms of work there would cost dropped blocks and lost sound.
+        And the worker thread is busy decoding Whisper for up to 400 ms at a
+        time, which would push the verdict past the 300 ms it has to beat.
+
+        Firing at ~120 ms of silence leaves the ~80 ms the detector needs, so
+        the answer is ready before the shortened wait expires.
+        """
+        self.turns.load()
+        if not self.turns.ready:
+            return
+        seg = self.segmenter
+        fire_at = int(TARGET_SR * 0.120)
+        asked = False
+        while not self._stop.is_set():
+            run = seg._silence_run if seg.in_speech else 0
+            if run == 0:
+                asked = False
+            elif not asked and run >= fire_at and seg._buf_len >= seg.min_speech:
+                asked = True
+                audio = seg.tail(self.turns.WINDOW)
+                if audio.size:
+                    seg.turn_done = self.turns.done(audio) > self.turns.THRESHOLD
+            self._stop.wait(0.02)
 
     def _loop(self) -> None:
         try:
@@ -464,6 +618,9 @@ class Recorder:
         if self._thread is not None:
             self._thread.join(timeout=2.0)
             self._thread = None
+        if self._turn_thread is not None:
+            self._turn_thread.join(timeout=2.0)
+            self._turn_thread = None
         tail = self.segmenter.flush(self._t)
         if tail is not None:
             self.utterances.put(tail)

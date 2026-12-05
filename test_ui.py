@@ -1299,6 +1299,86 @@ _g2 = au_mod.SpeechGate()
 _g2.ready = False
 check("sans Silero la porte laisse tout passer", _g2.push(_blk) is True)
 
+print("")
+print("[20] la fin de phrase")
+
+_det = au_mod.TurnDetector()
+check("le detecteur se charge", _det.load())
+
+if _det.ready:
+    _blk = _np.zeros(_det.WINDOW, dtype=_np.float32)
+    _det.done(_blk)
+    _t0 = _time.perf_counter()
+    for _ in range(5):
+        _det.done(_blk)
+    _ms = (_time.perf_counter() - _t0) / 5 * 1000
+    # It runs once per silence, off the audio thread; anything under the
+    # 300 ms it has to beat is fine, and it must leave the GPU alone.
+    check("et il repond assez vite pour servir", _ms < 250, "%.0f ms" % _ms)
+
+    if os.path.exists("test_en.wav"):
+        import wave as _wave
+
+        with _wave.open("test_en.wav", "rb") as _f:
+            _ch = _f.getnchannels()
+            _raw = (_np.frombuffer(_f.readframes(_f.getnframes()), dtype=_np.int16)
+                    .astype(_np.float32) / 32768)
+        _sp = (_raw.reshape(-1, _ch).mean(axis=1) if _ch > 1 else _raw)
+        # Trailing silence is what the model is given in production: the
+        # detector only ever runs once the gate has stopped hearing a voice.
+        _end = _np.concatenate([_sp[: int(16.6 * 16000)],
+                                _np.zeros(int(0.3 * 16000), dtype=_np.float32)])
+        _p_end = _det.done(_end)
+        check("une phrase terminee est reconnue", _p_end > 0.5, "P = %.3f" % _p_end)
+
+# The segmenter must honour the flag, and must not honour it when unset.
+def _silence_to_close(flag, ms=1400):
+    """How long a silence the segmenter waits before closing."""
+    seg = au_mod.Segmenter()
+    seg.gate.ready = False          # drive it on energy, deterministically
+    tone = (0.2 * _np.sin(2 * _np.pi * 180
+            * _np.arange(16000) / 16000)).astype(_np.float32)
+    t = 0.0
+    for i in range(0, tone.size, 512):
+        seg.push(tone[i:i + 512], t); t += 512 / 16000
+    seg.turn_done = flag
+    quiet = _np.zeros(512, dtype=_np.float32)
+    for k in range(int(ms / 32)):
+        if seg.push(quiet, t):
+            return (k + 1) * 32
+        t += 512 / 16000
+    return None
+
+_fast = _silence_to_close(True)
+_slow = _silence_to_close(False)
+check("le drapeau raccourcit l-attente", _fast is not None and _fast <= 400,
+      "%s ms" % _fast)
+check("sans drapeau on garde les 900 ms", _slow is not None and _slow >= 850,
+      "%s ms" % _slow)
+check("le raccourci gagne bien du temps",
+      _fast is not None and _slow is not None and _slow - _fast >= 400,
+      "%s ms gagnes" % (None if None in (_fast, _slow) else _slow - _fast))
+
+# Closing must clear the flag, or the next sentence inherits it.
+_seg = au_mod.Segmenter()
+_seg.gate.ready = False
+_seg.turn_done = True
+_seg._close(1.0)
+check("fermer remet le drapeau a zero", _seg.turn_done is False)
+
+# And with no model at all the old behaviour must survive untouched.
+_off = au_mod.TurnDetector()
+_off.ready = False
+check("sans modele le detecteur ne declenche jamais",
+      _off.done(_np.zeros(16000, dtype=_np.float32)) == 0.0)
+
+# tail() is read from another thread while the audio thread appends.
+_s2 = au_mod.Segmenter()
+_s2._buf = [_np.full(512, i, dtype=_np.float32) for i in range(5)]
+_t2 = _s2.tail(1024)
+check("tail rend bien les derniers echantillons",
+      _t2.size == 1024 and _t2[0] == 3 and _t2[-1] == 4)
+
 
 print("")
 print("[21] ce que Python coute")

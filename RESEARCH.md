@@ -324,3 +324,66 @@ antériorité.
 
 Vérification locale : `ctranslate2` 4.8.2 et `faster_whisper` 1.2.1 sur
 l'installation du projet, 5 décembre 2026.
+
+---
+
+## 11. Résultats — Smart Turn appliqué (5 décembre 2026)
+
+La piste 1 est faite et mesurée. Deux choses à retenir, dont une qui change
+le diagnostic du projet.
+
+**Le protocole de E1, tel qu'écrit au §7, était faux.** Il proposait de
+comparer Smart Turn à la règle des 900 ms. Or cette règle est précisément ce
+qu'on soupçonne d'être faux : on ne mesurait donc qu'un accord avec
+l'existant, et chaque désaccord était compté comme une erreur alors que le
+désaccord est le but. Première version du verdict : « aucun seuil
+exploitable, 62 à 89 % de coupures à tort ». Elle était à l'envers.
+
+**La bonne référence existait déjà sur le disque** : les 238 énoncés que le
+programme avait lui-même enregistrés. Longueur médiane **54 mots**, **3
+phrases par énoncé**, 72,7 % en contiennent au moins deux. Et la durée
+médiane valait exactement 20,0 s, soit `max_speech_s` : **la règle des 900 ms
+ne fermait presque jamais**, c'est la purge de sécurité qui découpait, en
+plein mot. Le défaut n'était donc pas la latence mais la taille de l'unité —
+et c'est la cause directe des traductions lentes, puisque NLLB recevait trois
+phrases à la fois.
+
+**E1b, protocole valide** : référence = décodage complet de chaque énoncé
+(beam search, contexte entier). La ponctuation d'un décodage complet est
+fiable ; ce que le §3 réfutait, c'était celle d'un décodage **partiel** d'un
+tampon qui grandit. Deux questions différentes.
+
+| seuil | coupures | sur une fin de phrase | en plein milieu | fins attrapées |
+|---|---|---|---|---|
+| 0,50 | 244 | 79,9 % | 20,1 % | 77 % |
+| **0,95** | **193** | **88,6 %** | **11,4 %** | **68 %** |
+| 0,98 | 133 | 92,5 % | 7,5 % | 48 % |
+
+**Effet après câblage**, même audio, même code : l'énoncé médian passe de
+**20,0 s / 55 mots / 3,5 phrases** à **5,4 s / 16 mots / 1,43 phrase** sur une
+session, et à 4,3 s / 13 mots / 1,40 sur l'autre. Coût 1,2 % du temps réel sur
+CPU, zéro VRAM.
+
+### Ce que ça change pour la suite
+
+1. **AlignAtt (piste 2) devient plus intéressant encore.** Avec des énoncés
+   d'une phrase, le `target_prefix` de NLLB reste sous la laisse de 12 jetons
+   au lieu de la crever dès le premier tiers. Les deux pistes se renforcent.
+2. **Le périmètre linguistique est corrigé.** Priorité réelle : anglais,
+   puis chinois, français, japonais. Smart Turn couvre les quatre. Et
+   Kyutai DSM, que le §2 écartait sur le seul japonais, couvre en fait les
+   langues n°1 et n°3 — l'écarter était une erreur de cadrage.
+3. **Combiner les modèles est la bonne architecture**, et le routeur existe
+   déjà : `asr.py` verrouille la langue par un vote sur les premiers énoncés.
+   Un seul ASR chargé à la fois, choisi à ce verrou, tient dans les 8 Go.
+
+### Sur le full duplex
+
+Un modèle full duplex (Moshi et ses suites) résout « quand est-ce que je
+parle, moi » — un problème d'agent qui répond, que ce projet n'a pas. Mais sa
+**moitié acquisition** est exactement ce qui manque ici : consommation
+continue à cadence fixe, émission permanente, le silence étant un jeton comme
+un autre, donc aucune porte et aucun minuteur. Cette moitié existe isolée
+sous le nom de **Delayed Streams Modeling**, par le même laboratoire. Viser
+le full duplex serait surdimensionné ; viser son mode d'acquisition, c'est
+viser DSM ou un transducteur.

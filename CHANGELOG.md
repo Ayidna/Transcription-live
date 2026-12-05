@@ -1,5 +1,70 @@
 # Changelog
 
+## 2026-12-05 — la fin de phrase, et ce qu'elle cachait
+
+- **Le vrai défaut n'était pas la latence, c'était la taille de l'unité.** En
+  relisant les 238 énoncés que le programme avait lui-même enregistrés :
+  longueur médiane **54 mots**, **3 phrases par énoncé**, 72,7 % en
+  contiennent deux ou plus. NLLB recevait donc trois phrases d'un coup — la
+  cause directe des traductions lentes et bancales, puisqu'un jeton imposé
+  coûte 35 ms et que la laisse de 12 est atteinte dès le premier tiers.
+
+  Pire : la durée médiane d'un énoncé valait **exactement 20,0 s**, c'est-à-dire
+  `max_speech_s`. **La règle des 900 ms ne fermait presque jamais** ; c'est la
+  purge de sécurité qui découpait, en plein milieu d'un mot.
+
+- **`audio.TurnDetector`** — Smart Turn v3.2 (Pipecat, BSD-2) : Whisper Tiny
+  plus une couche linéaire, ~8 M paramètres, 8,68 Mo en int8, sur CPU. Il lit
+  l'audio brut, pas une transcription, donc il entend la prosodie — ce qui
+  distingue une phrase finie d'une respiration.
+
+  Il tourne sur **son propre fil**. Le fil audio ne doit jamais bloquer (80 ms
+  de travail y coûteraient des blocs perdus), et le fil worker est pris par
+  Whisper jusqu'à 400 ms d'affilée, ce qui ferait arriver le verdict trop
+  tard. Déclenché à 120 ms de silence, il répond avant les 300 ms.
+
+- **Mesuré sur 62 minutes de cours réels**, contre le décodage complet
+  (beam search, contexte entier) de chaque énoncé :
+
+  | seuil | coupures | sur une fin de phrase | en plein milieu | fins attrapées |
+  |---|---|---|---|---|
+  | 0,50 | 244 | 79,9 % | 20,1 % | 77 % |
+  | **0,95** | **193** | **88,6 %** | **11,4 %** | **68 %** |
+  | 0,98 | 133 | 92,5 % | 7,5 % | 48 % |
+
+  **0,95** par défaut : les deux erreurs ne sont pas symétriques. Une coupure
+  à tort scinde une phrase et se voit dans la traduction ; une coupure
+  manquée laisse simplement l'ancien comportement.
+
+- **Effet sur les énoncés**, même audio, même code :
+
+  | | énoncés | durée médiane | mots | phrases |
+  |---|---|---|---|---|
+  | avant (26,2 min) | 82 | 20,0 s | 55 | 3,52 |
+  | **après** | 202 | **5,4 s** | **16** | **1,43** |
+  | avant (36,1 min) | 103 | 20,0 s | 56 | 3,45 |
+  | **après** | 284 | **4,3 s** | **13** | **1,40** |
+
+  Coût : 19 s de CPU pour 26 min d'audio, **1,2 % du temps réel**, zéro VRAM.
+
+- **Échoue ouvert** : sans le fichier de modèle, sans onnxruntime ou sans
+  transformers, le détecteur ne déclenche jamais et les 900 ms reprennent la
+  main. Le modèle vit dans `models/`, qui n'est pas versionné.
+
+- *Deux erreurs de méthode, corrigées en route.* J'ai d'abord évalué Smart
+  Turn **contre la règle des 900 ms**, et appelé « erreur » chacun de ses
+  désaccords — alors que la règle est précisément ce qu'on soupçonnait d'être
+  faux. On ne mesurait qu'un accord avec l'existant. Et j'avais annoncé
+  184 ms d'inférence : mesure contaminée par les threads de `transformers`
+  encore actifs ; au propre, **17 à 20 ms**.
+
+  À noter aussi : avoir réfuté la ponctuation ne vaut que pour les décodages
+  **partiels** d'un tampon qui grandit. Sur un décodage **complet**, elle est
+  fiable — c'est ce qui en fait une référence d'évaluation valable ici.
+
+- Section **[20]** du jeu de tests : 9 vérifications, dont le gain de 608 ms
+  mesuré sur le comportement réel du segmenteur.
+
 ## 2026-12-05 (4) — separer les voix : essaye, mesure, non livre
 
 - **Erreur de ma part, corrigee partout.** `test_en.wav` et `test_zh.wav`
