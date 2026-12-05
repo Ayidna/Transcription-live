@@ -29,13 +29,15 @@ centrée à la manière des paroles d'un lecteur de musique.
 
 ## Lancer
 
-Double-clic sur **`cours-live.exe`**, ou :
+Double-clic sur l'exécutable, qui **porte le nom de ce dossier** — ici
+**`Transcription live.exe`**, et `Transcription live beta.exe` dans la copie
+de recherche, pour qu'on ne les confonde pas. Ou bien :
 
 ```bash
 python app.py
 ```
 
-`cours-live.exe` n'est qu'un lanceur de 12 Mo : il ouvre `app.py` avec le
+Cet exécutable n'est qu'un lanceur de 12 Mo : il ouvre `app.py` avec le
 Python de ce PC, sans fenêtre noire derrière. Il doit rester dans ce dossier,
 à côté de `app.py` — pour un raccourci sur le Bureau, clic droit sur le `.exe`
 → *Envoyer vers* → *Bureau (créer un raccourci)*.
@@ -414,7 +416,7 @@ texte ordinaire, modifiable dans le Bloc-notes sans ouvrir l'application.
   en direct ; il faudrait descendre à `small` ou `tiny`, donc perdre la précision.
   Le chemin réaliste serait de laisser le PC calculer et d'afficher les
   sous-titres sur le téléphone via une page web locale ; ce n'est pas fait.
-- `cours-live.exe` est un **lanceur**, pas un paquet autonome : Python et les
+- L'exécutable est un **lanceur**, pas un paquet autonome : Python et les
   bibliothèques doivent rester installés. Un vrai `.exe` autonome ferait 5 à 7 Go
   (torch + les DLL CUDA) et serait à reconstruire à chaque modification.
 

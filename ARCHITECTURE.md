@@ -1,4 +1,4 @@
-# Architecture de cours-live
+# Architecture de Transcription live
 
 Ce document explique **comment le programme marche**, module par module, et
 **pourquoi** chaque pièce est faite comme ça. Tous les chiffres cités ont été
