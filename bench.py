@@ -351,6 +351,8 @@ class Tracker:
 VARIANTS: dict[str, dict] = {
     "etabli": {"drop_filler": False},   # main before the live filler filter
     "filtre": {"drop_filler": True},    # the filter wired into the live path
+    # Retention variants live on `beta`, with the keep_s implementation they
+    # need. Deciding the right value is research; main takes it once settled.
 }
 
 
@@ -427,8 +429,20 @@ def replay(tr, audio: np.ndarray, policy: str, step_s: float = 0.65,
             if stale >= 2 or abs_off >= total - 0.1:
                 break
 
+    # Holding committed audio as context risks committing the same word twice,
+    # if its boundary drifts by more than the 20 ms of slack. A real double is
+    # two adjacent committed words with the same text whose spans overlap;
+    # "that that" in genuine speech does not overlap itself.
+    com = st.state.committed
+    doubles = sum(
+        1 for a, c in zip(com, com[1:])
+        if streaming._norm(a.text) == streaming._norm(c.text)
+        and streaming._norm(a.text)
+        and c.start < a.end - 1e-6
+    )
     return {
         "cycles": cycles,
+        "doubles": doubles,
         "words": tk.rows(st.state.committed),
         "committed_words": len(st.state.committed),
         "pending_words": len(st.state.pending),
@@ -522,6 +536,7 @@ def summarise(rep: dict) -> dict:
         "duty_pct": round(100.0 * busy / span, 1),
         "lag_s": round(span - rep["audio_s"], 2),
         "uncommitted_s": round(rep["audio_s"] - rep.get("consumed_s", 0.0), 2),
+        "doubles": rep.get("doubles", 0),
         "error_rate": rep.get("error_rate"),
         "error_unit": rep.get("error_unit"),
     }
@@ -835,6 +850,7 @@ LABELS = [
     ("duty_pct", "GPU occupe", "%"),
     ("lag_s", "retard final", "s"),
     ("uncommitted_s", "audio non fige", "s"),
+    ("doubles", "mots figes en double", ""),
     ("error_rate", "ecart au hors-ligne", "x"),
     ("words", "mots mesures", ""),
     ("cycles", "cycles", ""),
