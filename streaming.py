@@ -99,6 +99,10 @@ class StreamingTranscriber:
             condition_on_previous_text=False,
             word_timestamps=True,
             no_speech_threshold=0.6,
+            # The glossary matters most here: these greedy fragments are where
+            # a proper noun is mangled, long before the final decode sees the
+            # whole sentence.
+            hotwords=self.tr.context or None,
         )
         for seg in segments:
             for w in seg.words or []:

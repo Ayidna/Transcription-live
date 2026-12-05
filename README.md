@@ -9,6 +9,9 @@ centrée à la manière des paroles d'un lecteur de musique.
 > **[ARCHITECTURE.md](ARCHITECTURE.md)** explique en détail comment les
 > modèles et les modules fonctionnent, avec des schémas et les mesures qui
 > ont dicté chaque choix.
+> **[RESEARCH.md](RESEARCH.md)** situe le projet face à l'état de l'art
+> (ASR en flux, fin de tour, diarisation, traduction simultanée) et liste les
+> expériences à mener, avec leurs critères d'abandon.
 
 ## Lancer
 

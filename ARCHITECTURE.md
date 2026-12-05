@@ -406,6 +406,10 @@ rendrait les mots dansants. C'est la negociation du §1, chiffree.
    deux supportes par faster-whisper et tous deux **inutilises** aujourd'hui.
    C'est le levier le moins cher pour le vocabulaire specifique (noms propres
    d'un anime, jargon d'un cours).
-4. **Streaming natif.** Un transducteur Zipformer (`sherpa-onnx`) remplacerait
-   le re-decodage par un cout constant par trame — mais il n'en existe pas pour
-   le japonais.
+4. **Streaming natif.** Un transducteur remplacerait le re-decodage par un
+   cout constant par trame. J'ai longtemps ecrit qu'il n'en existait pas pour
+   le japonais : **c'etait vrai du zoo `sherpa-onnx`, ce ne l'est plus du
+   domaine.** NVIDIA Nemotron 3.5 ASR Streaming Multilingual 0.6B couvre le
+   japonais en tier « transcription-ready ». Voir **[RESEARCH.md](RESEARCH.md)**
+   pour les chiffres, les reserves (Windows non supporte officiellement, CER
+   mandarin ~20 %) et les experiences a mener.

@@ -1122,10 +1122,95 @@ if os.name == "nt":
           _rc == 0 and "cours-live" in (_buf.value or ""),
           _buf.value if _rc == 0 else "non definie")
 
+
+print("")
+print("[19] le glossaire")
+import types as _types
+import tkinter as tk  # noqa: E402
+
+check("une liste collee est pliee en une ligne",
+      app_mod.as_hotwords("Naruto" + chr(10) + "Sasuke, Konoha;  Hokage  ")
+      == "Naruto, Sasuke, Konoha, Hokage")
+check("un glossaire vide ne donne rien", app_mod.as_hotwords("  " + chr(10)) == "")
+
+check("la puce existe et est dans la rangee",
+      ui.btn_gloss in ui._chips_l)
+
+# The real file must not be touched by the suite.
+_saved_path = app_mod.GLOSSARY_PATH
+_tmpdir = _tf.mkdtemp(prefix="gloss_")
+app_mod.GLOSSARY_PATH = os.path.join(_tmpdir, "glossaire.txt")
+try:
+    ui.transcriber = _types.SimpleNamespace(context="dejala")
+    ui.open_glossary()
+    _win = ui.gloss_win
+    check("la fenetre s-ouvre", _win is not None and _win.winfo_exists())
+    ui.open_glossary()
+    check("et une seule fois", ui.gloss_win is _win)
+
+    def _find_text(node):
+        if isinstance(node, tk.Text):
+            return node
+        for kid in node.winfo_children():
+            got = _find_text(kid)
+            if got is not None:
+                return got
+        return None
+
+    _box = _find_text(_win)
+    check("elle contient une zone de saisie", _box is not None)
+
+    # An empty glossary must leave the model exactly as it was.
+    check("vide, aucun terme n-est impose", ui.transcriber.context == "")
+
+    _box.insert("1.0", "Sasuke" + chr(10) + "Konoha, Hokage")
+
+    def _pill(node, label):
+        """The real button, so the real handler is what gets tested."""
+        if isinstance(node, wid.Pill) and getattr(node, "_text", "") == label:
+            return node
+        for kid in node.winfo_children():
+            got = _pill(kid, label)
+            if got is not None:
+                return got
+        return None
+
+    _apply = _pill(_win, "Appliquer")
+    check("le bouton Appliquer existe", _apply is not None)
+    _apply.command()
+
+    check("appliquer renseigne le modele",
+          ui.transcriber.context == "Sasuke, Konoha, Hokage",
+          ui.transcriber.context)
+    check("et ecrit le fichier",
+          os.path.exists(app_mod.GLOSSARY_PATH)
+          and "Konoha" in open(app_mod.GLOSSARY_PATH, encoding="utf-8").read())
+    check("qui se relit a l-identique",
+          app_mod.as_hotwords(app_mod.read_glossary())
+          == "Sasuke, Konoha, Hokage")
+    ui.gloss_win = None
+    _win.destroy()
+finally:
+    app_mod.GLOSSARY_PATH = _saved_path
+    _sh.rmtree(_tmpdir, ignore_errors=True)
+    ui.transcriber = None
+
+# The glossary is useless if it does not reach BOTH decoders: the final one
+# and, above all, the live fragments where a proper noun gets mangled.
+import streaming as _st_mod
+check("le decodage final recoit le glossaire",
+      "hotwords=self.context" in _inspect.getsource(asr.Transcriber.transcribe))
+check("les brouillons en direct aussi",
+      "hotwords=self.tr.context"
+      in _inspect.getsource(_st_mod.StreamingTranscriber._decode))
+check("un modele recharge le reprend",
+      "self.transcriber.context = as_hotwords(self.glossary)"
+      in _inspect.getsource(app_mod.App._run))
+
 ui.destroy()
 
 print("")
-print("[19] la porte vocale")
+print("[20] la porte vocale")
 import audio as au_mod  # noqa: E402
 
 _SR, _BLK = 16000, 512

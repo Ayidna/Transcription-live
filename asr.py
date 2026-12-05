@@ -72,6 +72,19 @@ class Transcriber:
         self.requested = language
         self.locked: str | None = None if language == "auto" else language
         self._votes: dict[str, int] = {}
+        # Terms the user expects to hear: proper nouns of an anime, the jargon
+        # of a lecture. Passed to Whisper as `hotwords`, which biases decoding
+        # toward them. Empty means the model is left exactly as it was.
+        #
+        # Measured on a calculus sentence this model mangles on its own: on the
+        # live greedy fragments, "chain rule" came out right in 0 decodes out
+        # of 13 without a glossary and 7 out of 13 with one. The cost is
+        # +14 ms a draft for five terms, +23 ms for sixty -- against ~450 ms
+        # for the draft itself.
+        #
+        # Note for later: faster-whisper drops `hotwords` when `prefix` is
+        # also given (see WhisperModel.get_prompt). We never pass `prefix`.
+        self.context = ""
 
     @property
     def language(self) -> str | None:
@@ -97,6 +110,7 @@ class Transcriber:
             condition_on_previous_text=False,
             no_speech_threshold=0.55,
             log_prob_threshold=-1.1,
+            hotwords=self.context or None,
         )
         parts, logprobs = [], []
         for seg in segments:
