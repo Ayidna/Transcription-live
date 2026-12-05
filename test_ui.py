@@ -1327,7 +1327,7 @@ _g2.ready = False
 check("sans Silero la porte laisse tout passer", _g2.push(_blk) is True)
 
 print("")
-print("[20] la fin de phrase")
+print("[20b] la fin de phrase")
 
 _det = au_mod.TurnDetector()
 check("le detecteur se charge", _det.load())
@@ -1454,6 +1454,50 @@ check("la barre de titre le porte aussi",
 _ident = _inspect.getsource(app_mod._own_taskbar_identity)
 check("et l-identite de la barre des taches en decoule",
       "APP_NAME.replace" in _ident and '"cours-live.%s"' in _ident)
+print("[23] la politique d-affichage")
+
+
+class _FakeTr:
+    """Just enough transcriber for the policy logic."""
+    locked = "en"
+    context = ""
+    model = None
+
+
+def _words(*spans):
+    return [_st_mod.Word(t, a, b) for t, a, b in spans]
+
+
+check("LocalAgreement reste la politique par defaut",
+      _st_mod.StreamingTranscriber.POLICY == "agreement")
+
+# AlignAtt: commit what ended before the edge zone, hold the rest.
+_st = _st_mod.StreamingTranscriber(_FakeTr(), policy="alignatt", margin=0.5)
+_st._decode = lambda a: _words(("un", 0.0, 1.0), ("deux", 1.0, 2.0),
+                               ("trois", 2.0, 2.9))
+_st.step(_np.zeros(int(3.0 * 16000), dtype=_np.float32))
+check("alignatt fige ce qui est loin du bord",
+      _st.state.committed_text == "un deux", _st.state.committed_text)
+check("et retient ce qui touche le bord",
+      _st.state.pending_text == "trois", _st.state.pending_text)
+
+# LocalAgreement needs the same word twice before it commits anything.
+_st2 = _st_mod.StreamingTranscriber(_FakeTr())
+_st2._decode = lambda a: _words(("un", 0.0, 1.0), ("deux", 1.0, 2.0))
+_buf = _np.zeros(int(3.0 * 16000), dtype=_np.float32)
+_st2.step(_buf)
+check("agreement ne fige rien au premier decodage",
+      _st2.state.committed_text == "", _st2.state.committed_text or "(rien)")
+_st2.step(_buf)
+check("et fige quand deux decodages concordent",
+      _st2.state.committed_text == "un deux", _st2.state.committed_text)
+
+# Measured on 25 real utterances: at every margin AlignAtt cost more WER than
+# it saved in latency, so the default must not drift to it by accident.
+check("la marge par defaut reste celle qui a ete mesuree",
+      abs(_st_mod.StreamingTranscriber.MARGIN - 0.8) < 1e-9,
+      "%.2f s" % _st_mod.StreamingTranscriber.MARGIN)
+
 
 
 print("")

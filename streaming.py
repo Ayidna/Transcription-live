@@ -76,9 +76,30 @@ def _join(words: list[Word]) -> str:
 class StreamingTranscriber:
     """Decodes a growing buffer repeatedly and commits only stable words."""
 
-    def __init__(self, transcriber, agreement: int = 2, drop_filler: bool = True):
+    # How a word earns the right to be shown as final.
+    #
+    # "agreement" is LocalAgreement-2: wait until two consecutive decodes say
+    # the same word. Safe, but it costs a whole cycle of latency, and the
+    # team that published the method (ÚFAL's whisper_streaming) has since
+    # deprecated it in favour of the policy below.
+    #
+    # "alignatt" commits on a single decode, from where each word sits in the
+    # audio: a word that ended well before the edge of the buffer rests on
+    # audio that is not going to change, so decoding it again gains nothing.
+    # Only the words near the edge are held back.
+    POLICY = "agreement"
+    # Seconds of audio left uncommitted at the end of the buffer. Whisper's
+    # last word routinely runs to the buffer edge whatever was really said,
+    # so this margin is what keeps that guess out of the committed text.
+    MARGIN = 0.8
+
+    def __init__(self, transcriber, agreement: int = 2,
+                 policy: str | None = None, margin: float | None = None,
+                 drop_filler: bool = True):
         self.tr = transcriber
         self.agreement = agreement
+        self.policy = policy or self.POLICY
+        self.margin = self.MARGIN if margin is None else margin
         # On by default: showing Whisper's filler and swapping it a second
         # later is strictly worse than never showing it. The switch exists so
         # the bench can measure the two side by side in one process, which is
@@ -144,11 +165,22 @@ class StreamingTranscriber:
         hypothesis = self._decode(audio)
 
         stable = 0
-        for a, b in zip(self._prev, hypothesis):
-            if _norm(a.text) and _norm(a.text) == _norm(b.text):
-                stable += 1
-            else:
-                break
+        if self.policy == "alignatt":
+            # Commit every word that finished before the edge zone, and stop
+            # at the first one that reaches into it: everything after that
+            # word may still be revised when more audio arrives.
+            edge = len(audio) / 16000.0 - self.margin
+            for w in hypothesis:
+                if w.end <= edge:
+                    stable += 1
+                else:
+                    break
+        else:
+            for a, b in zip(self._prev, hypothesis):
+                if _norm(a.text) and _norm(a.text) == _norm(b.text):
+                    stable += 1
+                else:
+                    break
 
         trim = 0.0
         if stable:

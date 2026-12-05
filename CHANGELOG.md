@@ -124,6 +124,50 @@ Sections `[24]` et `[25]` de `test_ui.py`, et la capture d'écran de contrôle
 inclut maintenant le cadre de la fenêtre, puisque la barre de titre fait
 partie de ce qui est jugé.
 
+## 2026-12-05 (7 bis) — AlignAtt mesuré, et écarté
+
+- **`streaming.py` sait maintenant tenir deux politiques d'affichage**, et
+  `LocalAgreement-2` reste celle par défaut — non par conservatisme, mais
+  parce qu'elle gagne à la mesure.
+
+  Le contexte : l'équipe qui a publié LocalAgreement (ÚFAL, `whisper_streaming`)
+  l'a elle-même dépréciée au profit d'AlignAtt. Il fallait donc vérifier.
+
+- **Rejeu de 25 énoncés réels**, même audio, même décodeur, même cycle de
+  0,65 s. Le retard est celui que vit le lecteur : combien de temps après
+  qu'un mot a été prononcé il cesse d'être provisoire. La qualité est mesurée
+  contre le décodage complet de l'énoncé.
+
+  | politique | retard médian | WER |
+  |---|---|---|
+  | **agreement** | 1,01 s | **7,2 %** |
+  | alignatt, marge 0,15 | 0,45 s | 31,9 % |
+  | alignatt, marge 0,25 | 0,57 s | 18,5 % |
+  | alignatt, marge 0,35 | 0,68 s | 14,0 % |
+  | alignatt, marge 0,50 | 0,84 s | 12,3 % |
+  | alignatt, marge 0,80 | 1,11 s | 10,3 % |
+
+  AlignAtt est **dominé sur toute la courbe** : à chaque point il coûte plus
+  de WER qu'il n'économise de retard, et à marge 0,80 il est même plus lent
+  *et* moins bon. Il n'achète de la latence qu'en figeant des mots qui se
+  révèlent faux ensuite — exactement ce que l'écriture animée rend visible.
+
+- **Ce que ce résultat ne dit pas.** Il ne réfute pas l'AlignAtt publié. Ce
+  que j'ai implémenté est un **substitut par horodatage** : figer les mots
+  dont la fin tombe avant une marge. Le vrai AlignAtt regarde, à chaque pas de
+  décodage, **sur quelle trame audio le jeton courant porte son attention** —
+  un signal plus fin que des bornes de mots obtenues après coup par DTW et
+  filtre médian, et dont on sait qu'elles sont approximatives au bord du
+  tampon. Le substitut hérite donc de cette imprécision.
+
+  Un essai fidèle demanderait de passer par `ctranslate2.models.Whisper.align()`
+  et d'exploiter les paires (jeton, trame) brutes plutôt que les bornes de
+  mots lissées. C'est noté comme piste, pas comme conclusion.
+
+- Les deux politiques restent sélectionnables (`policy=`, `margin=`), parce
+  que jeter le code jetterait aussi la possibilité de refaire la mesure.
+  Section **[23]** du jeu de tests, 6 vérifications, dont une qui épingle la
+  valeur par défaut pour qu'elle ne dérive pas par accident.
 ## 2026-12-05 (6) — un harnais de mesure, et le bug qu'il a trouvé
 
 - **`bench.py` : rejouer un audio fixe et en sortir des chiffres
