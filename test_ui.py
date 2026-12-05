@@ -1428,5 +1428,68 @@ _ident = _inspect.getsource(app_mod._own_taskbar_identity)
 check("et l-identite de la barre des taches en decoule",
       "APP_NAME.replace" in _ident and '"cours-live.%s"' in _ident)
 
+
+print("")
+print("[24] le direct ne montre plus les hallucinations de Whisper")
+import numpy as _np24
+import asr as _asr24
+import streaming as _st24
+
+# No GPU here: the decoder is replaced by a stub that returns one real
+# segment and one of Whisper's known filler segments. What is under test is
+# the filtering, not the model.
+_JUNK24 = "请不吝点赞 订阅 转发 打赏支持明镜与点点栏目"
+_REAL24 = "是当前电力系统中"
+
+
+class _W24:
+    def __init__(self, word, start, end):
+        self.word, self.start, self.end = word, start, end
+
+
+class _S24:
+    def __init__(self, text, words):
+        self.text, self.words = text, words
+
+
+class _I24:
+    language, language_probability = "zh", 0.99
+
+
+class _M24:
+    def transcribe(self, audio, **kw):
+        return iter([_S24(_REAL24, [_W24(_REAL24, 0.0, 1.0)]),
+                     _S24(_JUNK24, [_W24(_JUNK24, 1.0, 2.0)])]), _I24()
+
+
+class _T24:
+    context = ""
+    locked = "zh"
+
+    def __init__(self):
+        self.model = _M24()
+
+
+_audio24 = _np24.zeros(16000, dtype=_np24.float32)
+_on24 = _st24.StreamingTranscriber(_T24())
+check("le filtre est actif par defaut", _on24.drop_filler is True)
+
+_kept24 = _on24._decode(_audio24)
+check("la chaine parasite n-atteint jamais l-ecran",
+      all(_JUNK24 not in w.text for w in _kept24),
+      "%d mot(s) retenu(s)" % len(_kept24))
+check("mais la vraie phrase passe",
+      any(_REAL24 in w.text for w in _kept24))
+
+# Without the switch the spam went through, which is what the bench caught:
+# five such segments in a single ten-second replay of Chinese audio.
+_off24 = _st24.StreamingTranscriber(_T24(), drop_filler=False)
+_raw24 = _off24._decode(_audio24)
+check("et sans le filtre, elle passait bien",
+      any(_JUNK24 in w.text for w in _raw24))
+
+check("le chemin final, lui, la filtrait deja",
+      _asr24._strip_hallucination(_JUNK24, "zh") == "")
+
 print("\nVERDICT :", "UI OK" if not failures else f"ECHECS -> {failures}")
 sys.exit(1 if failures else 0)

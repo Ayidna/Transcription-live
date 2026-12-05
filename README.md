@@ -13,9 +13,19 @@ centrée à la manière des paroles d'un lecteur de musique.
 > (8,7 Mo, BSD-2, dépôt `pipecat-ai/smart-turn-v3` sur Hugging Face). Sans ce
 > fichier le programme fonctionne, mais revient à l'ancienne attente de 900 ms.
 
-> **[RESEARCH.md](RESEARCH.md)** situe le projet face à l'état de l'art
+> **[RESEARCH.md](https://github.com/Ayidna/cours-live/blob/beta/RESEARCH.md)** situe le projet face à l'état de l'art
 > (ASR en flux, fin de tour, diarisation, traduction simultanée) et liste les
-> expériences à mener, avec leurs critères d'abandon.
+> expériences à mener, avec leurs critères d'abandon. Ce document vit sur la
+> branche `beta`, où se mène la recherche ; `main` ne porte que ce qui est
+> livré.
+
+> **Mesurer une modification.** `bench.py` rejoue un audio fixe dans la boucle
+> de transcription en temps simulé et stocke des chiffres comparables d'une
+> version à l'autre ; `bench_plot.py` en tire les graphiques. En pratique :
+> `python bench.py fixtures` une fois, puis
+> `python bench.py ab --label essai --variants etabli,filtre` pour comparer
+> deux variantes sous la même horloge GPU, et
+> `python bench_plot.py essai-etabli essai-filtre`.
 
 ## Lancer
 

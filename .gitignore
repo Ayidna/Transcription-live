@@ -24,3 +24,7 @@ launcher.log
 # The glossary is whatever this person is watching or studying:
 # character names, a lecturer's jargon. Personal, and theirs.
 glossaire.txt
+
+# Les mesures et leurs extraits audio restent locales : ce sont des
+# enregistrements personnels, et les JSON portent le texte des cours.
+_bench/

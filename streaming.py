@@ -76,9 +76,14 @@ def _join(words: list[Word]) -> str:
 class StreamingTranscriber:
     """Decodes a growing buffer repeatedly and commits only stable words."""
 
-    def __init__(self, transcriber, agreement: int = 2):
+    def __init__(self, transcriber, agreement: int = 2, drop_filler: bool = True):
         self.tr = transcriber
         self.agreement = agreement
+        # On by default: showing Whisper's filler and swapping it a second
+        # later is strictly worse than never showing it. The switch exists so
+        # the bench can measure the two side by side in one process, which is
+        # the only way to compare them under the same GPU clock.
+        self.drop_filler = drop_filler
         self.state = StreamState()
         self._prev: list[Word] = []
 
@@ -104,7 +109,20 @@ class StreamingTranscriber:
             # whole sentence.
             hotwords=self.tr.context or None,
         )
+        # Whisper's filler -- "like and subscribe", "thanks for watching" --
+        # is already stripped from the final line by asr._strip_hallucination,
+        # but the live path never called it, so the subtitle showed the spam
+        # for a second and then silently swapped it for the real sentence. The
+        # harness caught five such segments in a single ten-second replay of
+        # Chinese audio. They arrive as whole segments, which is exactly the
+        # shape the existing filter was written for.
+        from asr import _strip_hallucination
+
+        lang = self.tr.locked or ""
         for seg in segments:
+            flat = seg.text.strip()
+            if self.drop_filler and flat and not _strip_hallucination(flat, lang):
+                continue
             for w in seg.words or []:
                 if w.word.strip():
                     words.append(Word(w.word, w.start, w.end))

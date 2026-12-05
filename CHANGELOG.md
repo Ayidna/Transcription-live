@@ -1,5 +1,63 @@
 # Changelog
 
+## 2026-12-05 (6) — un harnais de mesure, et le bug qu'il a trouvé
+
+- **`bench.py` : rejouer un audio fixe et en sortir des chiffres
+  comparables.** Jusqu'ici chaque mesure venait d'un script jetable, donc
+  aucun chiffre n'était strictement comparable au précédent. Le harnais
+  rejoue un extrait dans la boucle de transcription en **temps simulé
+  fidèle** : pendant qu'un décodage tourne, l'audio continue d'arriver, et
+  l'intervalle entre deux décodages est celui de `app.py` — la durée du
+  décodage plus `STEP_S`. Une première version avançait l'horloge du seul
+  temps de calcul : le tampon tombait à 0,8 s, Whisper y hallucinait, et
+  l'écart mesuré doublait. Chaque run est stocké en JSON avec son commit, sa
+  configuration et l'horloge GPU relevée aux deux bouts.
+
+  Trois mesures par mot : **affichage** (le bon mot apparaît), **stabilisé**
+  (la position cesse de bouger), **figement** (la politique le gèle). Plus un
+  compte de **cycles de confirmation**, que l'horloge GPU ne peut pas
+  déplacer, contrairement à toutes les durées.
+
+- **`bench.py ab` : comparer sous la même horloge.** Deux runs séparés ne
+  sont pas comparables en temps : entre deux mesures l'horloge est passée de
+  1230 à 1515 MHz et le décodage médian de 334 à 281 ms, ce qui flattait le
+  candidat d'environ 50 ms par cycle sans aucun rapport avec lui. Le mode A/B
+  décode chaque extrait par toutes les variantes coup sur coup, en inversant
+  l'ordre un essai sur deux.
+
+- **Le jeu d'extraits est choisi par l'ASR, pas par l'énergie.** Deux des six
+  premiers extraits étaient vides : un seuil d'énergie relatif sature sur une
+  piste uniformément bruitée, toutes les fenêtres marquent 1,0, et l'égalité
+  fait gagner la première — l'intro silencieuse. Le décodeur tranche
+  désormais, et le critère compte les jetons **distincts** : compter le total
+  récompensait l'hallucination, une fenêtre ayant gagné avec 223 mots pour 5
+  distincts.
+
+- **Corrigé — le direct affichait les hallucinations de Whisper.** `asr.py`
+  filtre depuis toujours les phrases parasites du modèle (`请不吝点赞…`,
+  « thanks for watching ») sur la ligne finale, mais `streaming.py` ne l'a
+  jamais appelé. Le sous-titre en direct montrait donc le spam une seconde,
+  puis le remplaçait sans bruit par la vraie phrase. Le harnais en a compté
+  **cinq segments par replay de dix secondes** sur de l'audio chinois.
+
+  Mesuré en A/B entrelacé sur 8 extraits × 3 essais : **mots repris 27,6 % →
+  21,9 %**, réécritures par mot 0,35 → 0,27, p90 de figement 3,15 → 2,83 s.
+  La latence médiane, elle, ne bouge pas (0,810 s contre 0,810 s) — le gain
+  est de la stabilité, pas de la vitesse. Section `[24]` de `test_ui.py`.
+
+- **Ce que la mesure apprend sur la latence.** Un décodage coûte
+  **289 ms + 26 ms par seconde de tampon** : doubler le tampon de 2 à 4 s ne
+  coûte que 52 ms, parce que l'encodeur de Whisper travaille sur une fenêtre
+  de 30 s quoi qu'on lui donne. **Re-décoder tout le tampon est donc presque
+  gratuit.** Ce que coûte LocalAgreement-2 n'est pas du calcul mais le cycle
+  d'attente : affichage médian 0,85 s contre figement médian 1,91 s, soit
+  environ **1,06 s passés à confirmer** un mot déjà correct à l'écran.
+
+- **La recherche part sur `beta`.** `RESEARCH.md` et `bench_speaker.py`
+  quittent `main`, qui ne porte plus que ce qui est livré. Les deux fichiers
+  vivent sur la branche `beta`, et les renvois du README et de
+  `ARCHITECTURE.md` y pointent.
+
 ## 2026-12-05 (5) — deux copies qu'on ne peut plus confondre
 
 - **Le programme porte le nom de son dossier.** L'exécutable construit, la

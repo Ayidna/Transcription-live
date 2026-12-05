@@ -477,8 +477,9 @@ mots, repli de temperature, filtres d'hallucination.
    Un mauvais decoupage est pire qu'une fusion : il corrompt les deux moities
    pour le traducteur. Rien n'a donc ete livre. Ce qui manque est du materiel
    honnete : ces voix venaient de la synthese vocale de Windows, et les
-   dialogues d'anime sont souvent de meme genre. `bench_speaker.py` repond a
-   la question en une commande des qu'un vrai extrait a deux voix existe.
+   dialogues d'anime sont souvent de meme genre. `bench_speaker.py`, sur la
+   branche `beta`, repond a la question en une commande des qu'un vrai extrait
+   a deux voix existe.
 2. **La fin de phrase.** La ponctuation est refutee, la prosodie non conclue.
    A reprendre avec un vrai suiveur de F0 et du materiel reel multi-phrases.
 3. ~~Un champ contexte / glossaire.~~ **Fait** (05/12/2026). Voir la section
@@ -488,6 +489,7 @@ mots, repli de temperature, filtres d'hallucination.
    cout constant par trame. J'ai longtemps ecrit qu'il n'en existait pas pour
    le japonais : **c'etait vrai du zoo `sherpa-onnx`, ce ne l'est plus du
    domaine.** NVIDIA Nemotron 3.5 ASR Streaming Multilingual 0.6B couvre le
-   japonais en tier « transcription-ready ». Voir **[RESEARCH.md](RESEARCH.md)**
+   japonais en tier « transcription-ready ». Voir
+   **[RESEARCH.md](https://github.com/Ayidna/cours-live/blob/beta/RESEARCH.md)** (branche `beta`)
    pour les chiffres, les reserves (Windows non supporte officiellement, CER
    mandarin ~20 %) et les experiences a mener.
