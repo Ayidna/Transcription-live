@@ -195,8 +195,18 @@ class Segmenter:
         # 20 s stays within it while flushing far less often.
         max_speech_s: float = 20.0,
         preroll_ms: int = 300,
+        # quick_silence_ms: used instead of silence_ms once the turn detector
+        # says the speaker has finished rather than merely paused. The verdict
+        # lands about 200 ms into the silence, so 300 ms is reachable and
+        # saves 600 ms on every sentence it catches.
+        quick_silence_ms: int = 300,
     ):
         self.silence_samples = int(TARGET_SR * silence_ms / 1000)
+        self.quick_silence = int(TARGET_SR * quick_silence_ms / 1000)
+        # Written by the turn-detector thread, read by the audio thread. A
+        # plain bool needs no lock in CPython, and taking one inside an audio
+        # callback would be a worse idea than reading a stale value.
+        self.turn_done = False
         self.min_speech = int(TARGET_SR * min_speech_ms / 1000)
         self.max_speech = int(TARGET_SR * max_speech_s)
         self.preroll = int(TARGET_SR * preroll_ms / 1000)
@@ -275,7 +285,11 @@ class Segmenter:
             self._buf.append(block)
             self._buf_len += len(block)
             self._silence_run += len(block)
-            if self._silence_run >= self.silence_samples:
+            # The 900 ms wait exists because a speaker pauses *inside* a
+            # sentence. When the turn detector has recognised a finished
+            # sentence, that reason is gone and the wait is pure latency.
+            need = self.quick_silence if self.turn_done else self.silence_samples
+            if self._silence_run >= need:
                 out.append(self._close(t))
         else:
             self._pre.append(block)
@@ -291,6 +305,7 @@ class Segmenter:
         start = self._t0
         self._buf, self._buf_len, self._silence_run = [], 0, 0
         self.in_speech = False
+        self.turn_done = False
         if keep_tail and len(audio) > self.preroll:
             # Mid-sentence cut: carry the tail into the next utterance.
             tail = audio[-self.preroll :]

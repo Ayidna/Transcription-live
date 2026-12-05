@@ -1,5 +1,50 @@
 # Changelog
 
+## 2026-12-05 (4) — separer les voix : essaye, mesure, non livre
+
+- **Erreur de ma part, corrigee partout.** `test_en.wav` et `test_zh.wav`
+  sont a **22 050 Hz**, pas 16 000. Tous mes bancs d'essai les passaient a
+  Whisper et a Silero comme du 16 kHz, donc ralentis d'un facteur 1,378 et
+  transposes de six demi-tons vers le bas. Le jeu de tests reechantillonne
+  desormais a la lecture. Consequences :
+
+  - **Le glossaire : 5/13 sans, 11/13 avec**, et non 0/13 contre 7/13 comme
+    annonce. Le gain reste net, et le point important est ailleurs : avec le
+    glossaire le terme est correct **des 2,5 s d'audio au lieu de 4,6 s**,
+    ce qui est la latence qui compte a la lecture.
+  - **La porte vocale (chantier 1) tient au bon debit** : l'energie seule
+    reste sourde a 5 dB de rapport signal/bruit (0 enonce), Silero entend
+    toujours. Les cas d'impacts et de musique etaient synthetises a 16 kHz
+    et n'etaient pas touches.
+
+- **Separation des locuteurs : non livree.** Le modele CAM++ de 3D-Speaker
+  (zh+en, 28 Mo, ONNX) a ete telecharge dans `models/speaker/` et mesure.
+
+  | mesure | resultat |
+  |---|---|
+  | tours entiers (~4,3 s), homme/femme | meme voix 0,874 contre 0,255 — separable |
+  | fenetres de 2 s | separable (0,573 contre 0,321) |
+  | fenetres de 1 s ou moins | **recouvrement** ; a 0,5 s des locuteurs differents atteignent 1,000 |
+  | frontiere, paire homme/femme | trouvee a **0,09 s** pres |
+  | frontiere, deux voix feminines | **1,06 s d'erreur**, et la vraie frontiere est l'un des points les plus *semblables* |
+  | temoin, une seule voix repetee | **faux creux** |
+  | parole reelle (deux fichiers, deux personnes) | separable, mais marge mince : 0,708 contre 0,633 |
+  | cout | 47 ms par empreinte avec `intra_op_num_threads=4`, contre 205 ms par defaut |
+
+  Deux conclusions. **Couper a l'instant ou la voix change est hors de
+  portee** : l'empreinte demande 2 s pour etre fiable, et a 2 s la fusion a
+  deja eu lieu. **Apres coup, c'est precis entre genres et faux a l'interieur
+  d'un genre** — or un mauvais decoupage est pire qu'une fusion, puisqu'il
+  corrompt les deux moities pour le traducteur.
+
+  Ce qui manque est du materiel honnete : ces voix venaient de la synthese
+  vocale de Windows. **`bench_speaker.py`** est ajoute pour repondre en une
+  commande des qu'un vrai extrait a deux voix existe :
+  `python bench_speaker.py extrait.wav`.
+
+- Les chiffres du glossaire sont corriges dans `asr.py`, `app.py`, le README
+  et ARCHITECTURE.md. **206 verifications au vert.**
+
 ## 2026-12-05 (3) — ce que Python coutait vraiment
 
 - **Mesure : le decodage est a 97,3 % du C++.** Chaque point d'entree

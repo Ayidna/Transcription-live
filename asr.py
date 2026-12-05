@@ -76,11 +76,12 @@ class Transcriber:
         # of a lecture. Passed to Whisper as `hotwords`, which biases decoding
         # toward them. Empty means the model is left exactly as it was.
         #
-        # Measured on a calculus sentence this model mangles on its own: on the
-        # live greedy fragments, "chain rule" came out right in 0 decodes out
-        # of 13 without a glossary and 7 out of 13 with one. The cost is
-        # +14 ms a draft for five terms, +23 ms for sixty -- against ~450 ms
-        # for the draft itself.
+        # Measured on a calculus sentence: on the live greedy fragments,
+        # "chain rule" came out right in 5 decodes out of 13 without a
+        # glossary and 11 out of 13 with one, and it was right from 2,5 s of
+        # audio instead of 4,6 s, which is the latency that matters while
+        # reading. The cost is +14 ms a draft for five terms, +23 ms for
+        # sixty -- against ~450 ms for the draft itself.
         #
         # Note for later: faster-whisper drops `hotwords` when `prefix` is
         # also given (see WhisperModel.get_prompt). We never pass `prefix`.

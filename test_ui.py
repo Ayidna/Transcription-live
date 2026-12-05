@@ -1264,10 +1264,19 @@ if os.path.exists(_wav):
     import wave as _wave
 
     with _wave.open(_wav, "rb") as _f:
-        _ch = _f.getnchannels()
+        _ch, _rate = _f.getnchannels(), _f.getframerate()
         _raw = (_np.frombuffer(_f.readframes(_f.getnframes()), dtype=_np.int16)
                 .astype(_np.float32) / 32768)
-    _sp = (_raw.reshape(-1, _ch).mean(axis=1) if _ch > 1 else _raw)[: 13 * _SR]
+    _sp = _raw.reshape(-1, _ch).mean(axis=1) if _ch > 1 else _raw
+    if _rate != _SR:
+        # test_en.wav is a 22 050 Hz file. Feeding it as if it were 16 kHz
+        # slows it by a factor 1,378 and drops every voice by six semitones,
+        # which makes both the VAD and Whisper look far worse than they are.
+        from math import gcd as _gcd
+        from scipy.signal import resample_poly as _rp
+        _g = _gcd(_rate, _SR)
+        _sp = _rp(_sp, _SR // _g, _rate // _g).astype(_np.float32)
+    _sp = _sp[: 13 * _SR]
     _got = _feed(_sp, gate=True)
     _secs = sum(len(u.audio) for u in _got) / _SR
     check("la parole propre passe", len(_got) >= 1 and _secs > 2.0,

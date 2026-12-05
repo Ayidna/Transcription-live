@@ -332,11 +332,12 @@ La puce **Glossaire** ouvre une zone de saisie : un terme par ligne — noms de
 personnages, de lieux, jargon d'un cours. Whisper penche vers ces mots quand
 il hésite. C'est appliqué **immédiatement**, même en pleine session.
 
-Mesuré sur une phrase que le modèle abîme tout seul (« chain rule » sortant
-« Cha Rule », « chat », « Char-Rules ») : sur les fragments en direct, le
-terme est correct **0 fois sur 13 sans glossaire, 7 fois sur 13 avec**. Le
-coût est de +14 ms par brouillon pour cinq termes, contre ~450 ms pour le
-brouillon lui-même.
+Mesuré sur une phrase de cours où le modèle hésite (« chain rule » sortant
+« charole », « charol ») : sur les fragments en direct, le terme est correct
+**5 fois sur 13 sans glossaire, 11 fois sur 13 avec** — et il est corrigé dès
+2,5 s d'audio au lieu de 4,6 s, ce qui est la latence qui compte à la
+lecture. Le coût est de +14 ms par brouillon pour cinq termes, contre ~450 ms
+pour le brouillon lui-même.
 
 Le contenu est gardé dans `glossaire.txt`, à côté du programme : un fichier
 texte ordinaire, modifiable dans le Bloc-notes sans ouvrir l'application.

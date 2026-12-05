@@ -793,10 +793,10 @@ class App(tk.Tk):
     def open_glossary(self) -> None:
         """A text area for the words Whisper should expect to hear.
 
-        Whisper is biased toward these terms when it hesitates. Measured on a
-        sentence it mangles on its own, the live fragments got "chain rule"
-        right 0 times out of 13 without a glossary and 7 out of 13 with one,
-        for +14 ms on a ~450 ms draft.
+        Whisper is biased toward these terms when it hesitates. Measured on
+        a calculus sentence, the live fragments got "chain rule" right 5
+        times out of 13 without a glossary and 11 out of 13 with one, and
+        from 2,5 s of audio instead of 4,6 s, for +14 ms on a ~450 ms draft.
         """
         if self.gloss_win is not None:
             self.gloss_win.lift()

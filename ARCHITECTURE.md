@@ -287,14 +287,15 @@ Enveloppe faster-whisper. Deux choses non evidentes :
   neerlandais. Un vote sur les premiers enonces fixe la langue, puis elle ne
   bouge plus.
 - **le glossaire.** `Transcriber.context` est passe a Whisper en `hotwords` :
-  le modele penche vers ces termes quand il hesite. Mesure sur une phrase que
-  le modele abime tout seul, « chain rule » devenant « Cha Rule », « chat »,
-  « Char-Rules » : sur les fragments en direct, le terme sort correct **0 fois
-  sur 13 sans glossaire et 7 fois sur 13 avec**. Le cout est de **+14 ms** par
-  brouillon pour cinq termes, **+23 ms** pour soixante, contre ~450 ms pour le
-  brouillon lui-meme. Le glossaire est branche sur les **deux** chemins, mais
-  c'est sur les brouillons qu'il sert : le decodage final, avec la phrase
-  entiere et un beam search, trouvait deja « chain rule » sans aide.
+  le modele penche vers ces termes quand il hesite. Mesure sur une phrase de
+  cours ou « chain rule » sort « charole », « charol » : sur les fragments en
+  direct, le terme est correct **5 fois sur 13 sans glossaire et 11 fois sur
+  13 avec**, et il est corrige **des 2,5 s d'audio au lieu de 4,6 s** — c'est
+  la latence qui compte a la lecture. Le cout est de **+14 ms** par brouillon
+  pour cinq termes, **+23 ms** pour soixante, contre ~450 ms pour le brouillon
+  lui-meme. Le glossaire est branche sur les **deux** chemins, mais c'est sur
+  les brouillons qu'il sert : le decodage final, avec la phrase entiere et un
+  beam search, trouvait deja « chain rule » sans aide.
 
   *A savoir* : faster-whisper **ignore** `hotwords` si `prefix` est fourni en
   meme temps (voir `WhisperModel.get_prompt`). On ne passe jamais `prefix`.
@@ -457,9 +458,27 @@ mots, repli de temperature, filtres d'hallucination.
 ## 9. Ce qui reste ouvert
 
 1. **Deux locuteurs dans un seul enonce** (le vrai probleme des animes et des
-   discussions). Piste : des **empreintes vocales** (speaker embeddings) pour
-   detecter un changement de voix et couper l'enonce la, independamment du
-   silence. Demande un modele supplementaire.
+   discussions). **Essaye le 05/12/2026, non livre.** Le modele d'empreinte
+   vocale CAM++ (3D-Speaker, zh+en, 28 Mo) a ete telecharge et mesure :
+
+   - **Couper a l'instant ou la voix change est impossible** : l'empreinte
+     n'est fiable qu'a partir de **2 s** d'audio. En dessous de 1,5 s les
+     distributions se recouvrent ; a 0,5 s, des paires de locuteurs
+     *differents* atteignent une similarite de 1,000. A 2 s, la fusion a deja
+     eu lieu.
+   - **Apres coup, c'est precis entre genres** : sur une paire homme/femme,
+     une fenetre glissante de 2 s trouve la frontiere a **0,09 s pres**, avec
+     un contraste franc (0,139 contre 0,804).
+   - **Et faux entre voix de meme genre** : sur deux voix feminines, le creux
+     tombe a **1,06 s** de la vraie frontiere, ou la similarite est au
+     contraire l'une des **plus hautes** du balayage. Un temoin fait d'une
+     seule voix repetee produit un faux creux de son cote.
+
+   Un mauvais decoupage est pire qu'une fusion : il corrompt les deux moities
+   pour le traducteur. Rien n'a donc ete livre. Ce qui manque est du materiel
+   honnete : ces voix venaient de la synthese vocale de Windows, et les
+   dialogues d'anime sont souvent de meme genre. `bench_speaker.py` repond a
+   la question en une commande des qu'un vrai extrait a deux voix existe.
 2. **La fin de phrase.** La ponctuation est refutee, la prosodie non conclue.
    A reprendre avec un vrai suiveur de F0 et du materiel reel multi-phrases.
 3. ~~Un champ contexte / glossaire.~~ **Fait** (05/12/2026). Voir la section
