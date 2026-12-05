@@ -330,6 +330,21 @@ couper la première syllabe, et un flush forcé à 20 s pour les monologues.
 | [translate.py](translate.py) | NLLB-200 vers le français, l'anglais ou le chinois, le fil de traduction en direct, le pinyin |
 | [cuda_fix.py](cuda_fix.py) | expose les DLL CUDA 12 à CTranslate2 |
 
+## Les deux versions
+
+Le projet vit dans deux dossiers, et deux branches :
+
+| dossier | branche | rôle |
+|---|---|---|
+| `Transcription live` | `main` | **la version qui marche** — celle à utiliser |
+| `Live transcript` | `beta` | la version de recherche, mergée dans `main` quand elle a fait ses preuves |
+
+Les dossiers `models/` et `sessions/` de la version stable sont des **jonctions
+Windows** vers ceux de la version beta : un seul jeu de poids sur le disque
+(633 Mo au lieu de 1,3 Go) et un seul historique de transcriptions, quelle que
+soit la version lancée. Ne pas supprimer ces deux dossiers depuis la copie
+stable — ce sont les vrais.
+
 ## Glossaire
 
 La puce **Glossaire** ouvre une zone de saisie : un terme par ligne — noms de
