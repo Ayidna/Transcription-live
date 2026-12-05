@@ -20,3 +20,7 @@ _ui_check/
 __pycache__/
 *.py[cod]
 launcher.log
+
+# The glossary is whatever this person is watching or studying:
+# character names, a lecturer's jargon. Personal, and theirs.
+glossaire.txt

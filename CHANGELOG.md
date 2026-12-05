@@ -1,5 +1,44 @@
 # Changelog
 
+## 2026-12-05 (2) — un glossaire, et deux hypotheses tombees
+
+- **Champ glossaire.** Une puce « Glossaire » ouvre une zone de saisie : un
+  terme par ligne (noms de personnages, de lieux, jargon d'un cours). Les
+  termes sont passes a Whisper en `hotwords`, qui penche vers eux quand le
+  modele hesite. Applique **immediatement**, meme en pleine session, et garde
+  dans `glossaire.txt` a cote du programme — un fichier texte ordinaire, pour
+  qu'on puisse y coller une liste de personnages sans ouvrir l'application.
+
+  Mesure, sur une phrase que le modele abime deja tout seul (« chain rule »
+  sortant « Cha Rule », « chat », « Char-Rules ») : sur les fragments en
+  direct, le terme est correct **0 fois sur 13 sans glossaire, 7 fois sur 13
+  avec**. Cout : **+14 ms** par brouillon pour cinq termes, **+23 ms** pour
+  soixante, contre ~450 ms pour le brouillon lui-meme.
+
+  *Correction d'une mesure* : une premiere lecture annoncait +52 % et +88 %.
+  Elle etait fausse — le GPU retombait a 210 MHz entre les rafales. Reprise en
+  rafales continues (n=32 par cas), les ecarts reels sont ceux ci-dessus.
+
+  *A savoir* : faster-whisper ignore `hotwords` quand `prefix` est fourni en
+  meme temps. On ne passe jamais `prefix`.
+
+- **Fin de phrase par la ponctuation : refute.** L'idee etait de fermer
+  l'enonce apres 350 ms au lieu de 900 quand le texte courant finit par
+  `. ? !`. Mesure : **24 decodages partiels sur 34 finissent par un point en
+  pleine phrase**, y compris aux frontieres de mot. Whisper ponctue chaque
+  fragment comme s'il etait complet. Le critere revenait donc a baisser
+  `silence_ms` pour tout le monde, ce que les enumerations interdisent.
+  **Non implemente.**
+
+- **Fin de phrase par la prosodie : non conclu.** Le suiveur de F0 ecrit pour
+  l'occasion rend des pentes a ±50 demi-tons par seconde, physiquement
+  absurdes (une declination reelle fait −2 a −8). Avec deux fins de phrase
+  dans le fichier d'essai, il n'y a rien a conclure. **Non implemente.**
+
+- Section **[19]** du jeu de tests : 14 verifications sur le glossaire, dont
+  l'arrivee effective sur les deux chemins de decodage. La porte vocale passe
+  en **[20]**. **203 verifications au vert.**
+
 ## 2026-12-05 — une porte vocale devant Whisper
 
 - **Le segmenteur ne decide plus a l'energie, mais a la voix.** Il ouvrait un

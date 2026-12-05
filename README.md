@@ -326,6 +326,21 @@ couper la première syllabe, et un flush forcé à 20 s pour les monologues.
 | [translate.py](translate.py) | NLLB-200 vers le français, l'anglais ou le chinois, le fil de traduction en direct, le pinyin |
 | [cuda_fix.py](cuda_fix.py) | expose les DLL CUDA 12 à CTranslate2 |
 
+## Glossaire
+
+La puce **Glossaire** ouvre une zone de saisie : un terme par ligne — noms de
+personnages, de lieux, jargon d'un cours. Whisper penche vers ces mots quand
+il hésite. C'est appliqué **immédiatement**, même en pleine session.
+
+Mesuré sur une phrase que le modèle abîme tout seul (« chain rule » sortant
+« Cha Rule », « chat », « Char-Rules ») : sur les fragments en direct, le
+terme est correct **0 fois sur 13 sans glossaire, 7 fois sur 13 avec**. Le
+coût est de +14 ms par brouillon pour cinq termes, contre ~450 ms pour le
+brouillon lui-même.
+
+Le contenu est gardé dans `glossaire.txt`, à côté du programme : un fichier
+texte ordinaire, modifiable dans le Bloc-notes sans ouvrir l'application.
+
 ## Réglages utiles
 
 | Envie | Où |

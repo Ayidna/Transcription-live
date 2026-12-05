@@ -286,6 +286,19 @@ Enveloppe faster-whisper. Deux choses non evidentes :
   instable sur un enonce court : trois mots d'anglais peuvent passer pour du
   neerlandais. Un vote sur les premiers enonces fixe la langue, puis elle ne
   bouge plus.
+- **le glossaire.** `Transcriber.context` est passe a Whisper en `hotwords` :
+  le modele penche vers ces termes quand il hesite. Mesure sur une phrase que
+  le modele abime tout seul, « chain rule » devenant « Cha Rule », « chat »,
+  « Char-Rules » : sur les fragments en direct, le terme sort correct **0 fois
+  sur 13 sans glossaire et 7 fois sur 13 avec**. Le cout est de **+14 ms** par
+  brouillon pour cinq termes, **+23 ms** pour soixante, contre ~450 ms pour le
+  brouillon lui-meme. Le glossaire est branche sur les **deux** chemins, mais
+  c'est sur les brouillons qu'il sert : le decodage final, avec la phrase
+  entiere et un beam search, trouvait deja « chain rule » sans aide.
+
+  *A savoir* : faster-whisper **ignore** `hotwords` si `prefix` est fourni en
+  meme temps (voir `WhisperModel.get_prompt`). On ne passe jamais `prefix`.
+
 - **`_strip_hallucination`.** Whisper *invente* du texte fluide a partir de
   bruit de salle (« Here, I will introduce… », « Merci d'avoir regarde cette
   video »). Ces formules sont filtrees en sortie.
@@ -402,10 +415,9 @@ rendrait les mots dansants. C'est la negociation du §1, chiffree.
    silence. Demande un modele supplementaire.
 2. **La fin de phrase.** La ponctuation est refutee, la prosodie non conclue.
    A reprendre avec un vrai suiveur de F0 et du materiel reel multi-phrases.
-3. **Un champ contexte / glossaire.** `hotwords` et `initial_prompt` sont tous
-   deux supportes par faster-whisper et tous deux **inutilises** aujourd'hui.
-   C'est le levier le moins cher pour le vocabulaire specifique (noms propres
-   d'un anime, jargon d'un cours).
+3. ~~Un champ contexte / glossaire.~~ **Fait** (05/12/2026). Voir la section
+   `asr.py` ci-dessus : `hotwords` est maintenant branche sur les deux chemins
+   de decodage, pilote par la fenetre **Glossaire**.
 4. **Streaming natif.** Un transducteur remplacerait le re-decodage par un
    cout constant par trame. J'ai longtemps ecrit qu'il n'en existait pas pour
    le japonais : **c'etait vrai du zoo `sherpa-onnx`, ce ne l'est plus du
