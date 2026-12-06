@@ -1,5 +1,73 @@
 # Changelog
 
+## 2026-12-06 — seconde passe sur l'interface, et le crash de suppression
+
+- **Supprimer un cours ne fige plus le logiciel.** Diagnostic avant
+  correction : la mise à la corbeille fonctionnait (testée isolément, à
+  travers la jonction `sessions`, et dans la vraie fenêtre). Le défaut était
+  la carte de confirmation : sans barre de titre, Windows ne l'empile pas
+  au-dessus de la fenêtre principale. Avec **« Au premier plan »** actif, elle
+  s'ouvrait *derrière*, bien placée mais invisible, pendant que sa saisie
+  modale bloquait tous les clics : l'application semblait morte. Capture à
+  l'appui, avant et après. La carte est maintenant elle-même au premier plan,
+  et remise devant si la fenêtre principale repasse dessus. `transient` est
+  retiré : sur une fenêtre sans cadre il ne servait à rien et, mesuré,
+  renvoyait la carte au coin de l'écran une fois sur deux.
+
+- **Les réglages sont mémorisés.** Taille et position de la fenêtre (plein
+  écran compris), taille du texte, couleur du fond, source audio, langue
+  parlée, modèle, traduction et langue cible, « Au premier plan », vitesse
+  d'écriture et tous les réglages du bandeau de sous-titres reviennent au
+  lancement suivant. Fichier `settings.json` propre à chaque copie, écrit par
+  renommage atomique, sauvegardé toutes les 1,5 s s'il a changé et à la
+  fermeture. Une valeur illisible est ignorée sans coûter les autres ; une
+  fenêtre enregistrée sur un écran débranché ne revient pas hors de vue.
+
+- **Icônes SVG.** Les boutons utilisaient des symboles de police et des emoji
+  (↻ ⤓ ▶ ⏹ ⚙ 🗑 📂 ▾), dont le rendu dépendait de la police que Windows
+  choisissait. Ce sont maintenant de vrais fichiers `assets/icons/*.svg`,
+  lus par `icons.py` — un lecteur du sous-ensemble utile du SVG (`path` avec
+  arcs et courbes, `circle`, `rect`, `line`, `polyline`), sans dépendance
+  nouvelle — et rendus lissés. Tout SVG 24×24 de ce type déposé dans le
+  dossier devient utilisable par son nom. Le petit bouton de démarrage passe
+  aussi à « stop » pendant une session : il restait sur ▶.
+
+- **Plus de rectangles autour des boutons.** Chaque bouton est un petit
+  canevas opaque peint en couleur de page, posé sur le fond quadrillé dont
+  le halo suit la souris : au survol, le halo était à son maximum autour du
+  bouton et le rectangle opaque y découpait un trou. Le fond sait désormais
+  se dessiner en image ; un bouton posé dessus compose sa forme arrondie sur
+  **ce qu'il recouvre réellement** (grille, halo, case survolée), et se
+  redessine quand le halo passe. Vaut pour les puces, la carte du haut et la
+  pastille de couleur.
+
+- **Le dégradé n'a plus de rupture.** La réduction Lanczos dépassait sur le
+  bord dur de la forme et laissait un liseré plus clair que le dégradé
+  lui-même. Le dégradé est maintenant produit à sa taille finale et seule la
+  silhouette est suréchantillonnée, réduite par moyenne exacte (BOX).
+
+- **Plus de cadre blanc autour des menus.** Les listes déroulantes (source,
+  langue, modèle, langue cible) et le clic droit du bandeau de sous-titres
+  étaient des menus Windows natifs : quelles que soient leurs couleurs,
+  Windows les encadre de blanc. Essayé d'abord : repeindre ce cadre par DWM —
+  l'appel réussit et le cadre reste blanc, Tk le dessinant à l'ancienne. Ils
+  sont donc dessinés par l'app (`PopupMenu`) : panneau arrondi, survol doux,
+  coche SVG sur l'élément choisi, flèches et Entrée au clavier, fermeture sur
+  Échap ou dès que le focus part.
+
+- **Les curseurs et la pastille de couleur sont lissés** : leurs cercles
+  étaient tracés par Tk, sans antialiasing.
+
+- **Espace démarre et arrête.** Sauf dans un champ où l'on écrit (recherche,
+  glossaire) ; l'indication d'état le mentionne.
+
+- **Cache d'images lié à la fenêtre.** Les images Tk mises en cache
+  survivaient à la fenêtre qui les avait créées ; une seconde fenêtre dans le
+  même processus plantait sur la première. Le cache se vide quand Tk change.
+
+- `test_ui.py` : sections [26] à [31], et les réglages du test vont dans
+  `_ui_check/`, jamais dans le `settings.json` de l'utilisateur.
+
 ## 2026-12-05 (7) — l'interface reprise point par point
 
 - **Plus de barre de titre blanche.** C'était l'élément le plus voyant de

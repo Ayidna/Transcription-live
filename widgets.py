@@ -84,60 +84,212 @@ def shade(color: str, amount: float) -> str:
 
 
 _ROUND_CACHE: dict = {}
-_SS = 4  # supersampling factor: draw at 4x, shrink with a good filter
+_MASKS: dict = {}
+_FILLS: dict = {}
+_SS = 4  # supersampling factor for the shape's edge
+
+
+def _pil():
+    """(Image, ImageDraw, ImageTk), or None when Pillow is missing."""
+    try:
+        from PIL import Image, ImageDraw, ImageTk
+    except Exception:
+        return None
+    return Image, ImageDraw, ImageTk
+
+
+_CACHE_ROOT: list = [None]
+
+
+def _same_tk() -> None:
+    """Forget cached Tk images when the Tk root has changed.
+
+    A PhotoImage belongs to the interpreter that made it. Once that window is
+    destroyed and another one built in the same process -- which the tests
+    do -- the cache would hand out images the new interpreter has never
+    heard of, and the first button fails with `image "pyimage2" doesn't exist`.
+    """
+    root = getattr(tk, "_default_root", None)
+    if root is not _CACHE_ROOT[0]:
+        _ROUND_CACHE.clear()
+        _ICON_PHOTOS.clear()
+        _CACHE_ROOT[0] = root
+
+
+def _bounded(cache: dict, limit: int) -> None:
+    # A speed aid, not a store: dropping it wholesale is the cheap bound.
+    if len(cache) > limit:
+        cache.clear()
+
+
+def _mask(width: int, height: int, radius: int, inset: int = 0):
+    """Coverage of a rounded rectangle, antialiased.
+
+    Drawn at four times the size and reduced with a BOX filter, which is an
+    exact area average: each pixel gets the fraction of it the shape covers.
+    The previous Lanczos reduction overshoots at a hard edge, and on the
+    colour image that overshoot was a bright rim around every button -- the
+    "rupture" in the red.
+    """
+    key = (width, height, radius, inset)
+    hit = _MASKS.get(key)
+    if hit is not None:
+        return hit
+    Image, ImageDraw, _ = _pil()
+    ss = _SS
+    big = Image.new("L", (width * ss, height * ss), 0)
+    o = inset * ss
+    ImageDraw.Draw(big).rounded_rectangle(
+        [o, o, width * ss - 1 - o, height * ss - 1 - o],
+        radius=max(0, radius - inset) * ss, fill=255,
+    )
+    mask = big.resize((width, height), Image.BOX)
+    _bounded(_MASKS, 400)
+    _MASKS[key] = mask
+    return mask
+
+
+def _fill(width: int, height: int, colors: tuple[str, str]):
+    """The left-to-right gradient, at its final size: nothing to resample."""
+    key = (width, height, colors)
+    hit = _FILLS.get(key)
+    if hit is not None:
+        return hit
+    Image, _, _ = _pil()
+    c0, c1 = colors
+    if c0 == c1:
+        img = Image.new("RGB", (width, height), c0)
+    else:
+        ramp = Image.new("RGB", (width, 1))
+        ramp.putdata([_rgb(mix(c0, c1, x / max(1, width - 1))) for x in range(width)])
+        img = ramp.resize((width, height), Image.NEAREST)
+    _bounded(_FILLS, 400)
+    _FILLS[key] = img
+    return img
+
+
+def compose_round(width: int, height: int, radius: int, colors: tuple[str, str],
+                  under, border: str | None = None):
+    """A rounded shape laid over `under` -- a colour, or an image of what is
+    really behind the widget. Returns a PIL image."""
+    Image, _, _ = _pil()
+    if isinstance(under, str):
+        base = Image.new("RGB", (width, height), under)
+    else:
+        base = under
+    if border:
+        ring = Image.new("RGB", (width, height), border)
+        base = Image.composite(ring, base, _mask(width, height, radius))
+        return Image.composite(_fill(width, height, colors), base,
+                               _mask(width, height, radius, inset=1))
+    return Image.composite(_fill(width, height, colors), base,
+                           _mask(width, height, radius))
 
 
 def rounded_photo(width: int, height: int, radius: int,
                   colors: tuple[str, str], page: str,
                   border: str | None = None):
-    """A rounded rectangle as an antialiased image, cached by its look.
+    """A rounded rectangle on a flat `page`, as a Tk image, cached by its look.
 
     Tk's canvas has no antialiasing, so the old approach -- paint the corners
-    out with page-coloured polygons -- produced visibly stepped edges on every
-    button. Drawing at four times the size and shrinking with a Lanczos filter
-    costs one image per distinct appearance and removes the staircase.
+    out with page-coloured polygons -- produced visibly stepped edges.
 
     Returns None when Pillow is unavailable, so callers keep their old path.
     """
+    if _pil() is None or width < 1 or height < 1:
+        return None
+    _same_tk()
     key = (width, height, radius, colors, page, border)
     hit = _ROUND_CACHE.get(key)
     if hit is not None:
         return hit
-    try:
-        from PIL import Image, ImageDraw, ImageTk
-    except Exception:
+    _, _, ImageTk = _pil()
+    photo = ImageTk.PhotoImage(compose_round(width, height, radius, colors, page, border))
+    _bounded(_ROUND_CACHE, 1500)
+    _ROUND_CACHE[key] = photo
+    return photo
+
+
+def backdrop_under(widget, width: int, height: int):
+    """What the window's backdrop shows behind `widget`, or None.
+
+    A widget is an opaque rectangle: Tk cannot see through it. On a flat page
+    that is invisible, but on the grid -- and above all under the halo that
+    trails the pointer -- each button punched a dark rectangle out of the
+    backdrop, worst exactly when hovering it. So a widget sitting directly on
+    the backdrop asks it for a picture of the spot it covers, and lays its
+    rounded shape over that picture instead of over a flat colour.
+    """
+    host = getattr(widget, "master", None)
+    patch = getattr(host, "patch", None)
+    if patch is None or _pil() is None:
         return None
+    try:
+        if not widget.winfo_ismapped():
+            return None
+        return patch(widget.winfo_x(), widget.winfo_y(), width, height)
+    except tk.TclError:
+        return None
+
+
+def surface_photo(widget, width: int, height: int, radius: int,
+                  colors: tuple[str, str], page: str, border: str | None = None):
+    """`rounded_photo`, but laid over the real backdrop when there is one."""
     if width < 1 or height < 1:
         return None
+    under = backdrop_under(widget, width, height)
+    if under is None:
+        return rounded_photo(width, height, radius, colors, page, border)
+    _, _, ImageTk = _pil()
+    return ImageTk.PhotoImage(compose_round(width, height, radius, colors, under, border))
 
+
+def disc_photo(widget, width: int, height: int, cx: float, cy: float,
+               discs: list, page: str):
+    """Antialiased circles over the backdrop: each disc is (radius, colour,
+    stroke), stroke 0 for a filled disc, else the ring's width in pixels.
+    Tk's own ovals are aliased, which made every knob and dot look stepped."""
+    pil = _pil()
+    if pil is None or width < 1 or height < 1:
+        return None
+    Image, ImageDraw, ImageTk = pil
+    base = backdrop_under(widget, width, height)
+    if base is None:
+        base = Image.new("RGB", (width, height), page)
     ss = _SS
-    big = (width * ss, height * ss)
-    c0, c1 = colors
-    if c0 == c1:
-        fill = Image.new("RGB", big, c0)
-    else:
-        # A one-pixel-tall ramp stretched across the width: the same left-to
-        # right gradient the canvas version drew line by line.
-        ramp = Image.new("RGB", (width, 1))
-        ramp.putdata([_rgb(mix(c0, c1, x / max(1, width - 1))) for x in range(width)])
-        fill = ramp.resize(big, Image.BILINEAR)
+    for radius, color, stroke in discs:
+        big = Image.new("L", (width * ss, height * ss), 0)
+        R = radius * ss
+        box = [cx * ss - R, cy * ss - R, cx * ss + R, cy * ss + R]
+        if stroke:
+            ImageDraw.Draw(big).ellipse(box, outline=255, width=int(stroke * ss))
+        else:
+            ImageDraw.Draw(big).ellipse(box, fill=255)
+        base = Image.composite(Image.new("RGB", (width, height), color), base,
+                               big.resize((width, height), Image.BOX))
+    return ImageTk.PhotoImage(base)
 
-    mask = Image.new("L", big, 0)
-    ImageDraw.Draw(mask).rounded_rectangle(
-        [0, 0, big[0] - 1, big[1] - 1], radius=max(0, radius) * ss, fill=255
-    )
-    out = Image.composite(fill, Image.new("RGB", big, page), mask)
-    if border:
-        ImageDraw.Draw(out).rounded_rectangle(
-            [ss // 2, ss // 2, big[0] - 1 - ss // 2, big[1] - 1 - ss // 2],
-            radius=max(0, radius) * ss, outline=border, width=ss,
-        )
-    photo = ImageTk.PhotoImage(out.resize((width, height), Image.LANCZOS))
-    if len(_ROUND_CACHE) > 500:
-        # Resizing a card walks through many sizes; the cache is a speed aid,
-        # not a store, so dropping it wholesale is the cheap bound.
-        _ROUND_CACHE.clear()
-    _ROUND_CACHE[key] = photo
+
+_ICON_PHOTOS: dict = {}
+
+
+def icon_photo(name: str, size: int, color: str):
+    """An SVG icon from assets/icons as a Tk image, or None."""
+    _same_tk()
+    key = (name, size, color)
+    hit = _ICON_PHOTOS.get(key)
+    if hit is not None:
+        return hit
+    pil = _pil()
+    if pil is None:
+        return None
+    import icons
+    img = icons.image(name, size, color)
+    if img is None:
+        return None
+    photo = pil[2].PhotoImage(img)
+    _bounded(_ICON_PHOTOS, 300)
+    _ICON_PHOTOS[key] = photo
     return photo
 
 
@@ -259,10 +411,16 @@ class Panel(tk.Canvas):
         self._win = self.create_window(0, 0, anchor="nw", window=self.inner)
         self.bind("<Configure>", self._redraw)
 
-    def _redraw(self, ev: tk.Event) -> None:
-        w, h = ev.width, ev.height
+    def on_backdrop(self) -> None:
+        self._redraw()
+
+    def _redraw(self, ev: tk.Event | None = None) -> None:
+        w = ev.width if ev is not None else self.winfo_width()
+        h = ev.height if ev is not None else self.winfo_height()
+        if w < 2 or h < 2:
+            return
         self.delete("shape")
-        self._img = rounded_photo(w, h, self.radius, (self.fill, self.fill),
+        self._img = surface_photo(self, w, h, self.radius, (self.fill, self.fill),
                                   self.page, border=self.border)
         if self._img is not None:
             self.create_image(0, 0, image=self._img, anchor="nw", tags="shape")
@@ -304,6 +462,8 @@ class Pill(tk.Canvas):
         radius: int | None = None,
         align: str = "center",
         suffix: str = "",
+        icon: str | None = None,
+        suffix_icon: str | None = None,
     ) -> None:
         super().__init__(parent, bg=page, highlightthickness=0, bd=0, takefocus=0)
         self.page, self._fill, self._grad, self._fg = page, fill, grad, fg
@@ -311,6 +471,10 @@ class Pill(tk.Canvas):
         self._font = tkfont.Font(font=font)
         self._text = text
         self._suffix = suffix
+        # An SVG from assets/icons, drawn before the text (see icons.py).
+        self._icon = icon
+        self._suffix_icon = suffix_icon
+        self._isz = max(12, min(18, height - 18))
         self._pad = pad
         self._align = align
         self._ph = height
@@ -332,7 +496,11 @@ class Pill(tk.Canvas):
         w = self._fixed_w
         if w is None:
             extra = self._font.measure(self._suffix) + 8 if self._suffix else 0
+            if self._suffix_icon:
+                extra = self._isz + 8
             w = self._font.measure(self._text) + 2 * self._pad + extra
+            if self._icon:
+                w += self._isz + (self.GAP if self._text else 0)
         self._pw = max(24, int(w))
         self.configure(width=self._pw, height=self._ph, cursor="hand2" if self._enabled else "arrow")
         self._draw()
@@ -354,24 +522,54 @@ class Pill(tk.Canvas):
     def _draw(self) -> None:
         self.delete("all")
         w, h = self._pw, self._ph
-        self._img = rounded_photo(w, h, self._radius, self._colors(), self.page)
+        self._img = surface_photo(self, w, h, self._radius, self._colors(), self.page)
         if self._img is not None:
             self.create_image(0, 0, image=self._img, anchor="nw")
         else:  # no Pillow: the old, stepped path still works
             paint_gradient(self, w, h, self._colors())
             carve_corners(self, w, h, self._radius, self.page)
         fg = self._fg if self._enabled else FAINT
+        isz = self._isz
         if self._align == "left":
-            self.create_text(
-                self._pad, h // 2, text=self._text, fill=fg, font=self._font, anchor="w"
-            )
-            if self._suffix:
+            x = self._pad
+            if self._icon:
+                self._glyph(self._icon, x, (h - isz) // 2, fg)
+                x += isz + self.GAP
+            self.create_text(x, h // 2, text=self._text, fill=fg, font=self._font, anchor="w")
+            if self._suffix_icon:
+                self._glyph(self._suffix_icon, w - 10 - isz, (h - isz) // 2, fg, tag="sfx")
+            elif self._suffix:
                 self.create_text(
                     w - 12, h // 2, text=self._suffix, fill=fg, font=self._font, anchor="e"
                 )
         else:
             label = f"{self._text} {self._suffix}".strip() if self._suffix else self._text
-            self.create_text(w // 2, h // 2, text=label, fill=fg, font=self._font)
+            if not self._icon:
+                self.create_text(w // 2, h // 2, text=label, fill=fg, font=self._font)
+                return
+            tw = self._font.measure(label) if label else 0
+            group = isz + (self.GAP + tw if label else 0)
+            x = (w - group) // 2
+            self._glyph(self._icon, x, (h - isz) // 2, fg)
+            if label:
+                self.create_text(x + isz + self.GAP, h // 2, text=label, fill=fg,
+                                 font=self._font, anchor="w")
+
+    GAP = 8
+
+    def _glyph(self, name: str, x: int, y: int, color: str, tag: str = "icon") -> None:
+        """Lay an SVG icon on the button. RGBA, so Tk blends its edge over
+        the button's own image underneath."""
+        img = icon_photo(name, self._isz, color)
+        if img is None:
+            return
+        if not hasattr(self, "_glyphs"):
+            self._glyphs = {}
+        self._glyphs[tag] = img
+        self.create_image(x, y, image=img, anchor="nw")
+
+    def on_backdrop(self) -> None:
+        self._draw()
 
     # -- events
 
@@ -401,6 +599,10 @@ class Pill(tk.Canvas):
 
     def set_text(self, text: str) -> None:
         self._text = text
+        self._apply_size()
+
+    def set_icon(self, name: str | None) -> None:
+        self._icon = name
         self._apply_size()
 
     def set_style(self, *, fill: str | None = None, grad: tuple[str, str] | None = ...,
@@ -455,14 +657,14 @@ class Select(Pill):
             pad=14,
             radius=14,
             align="left",
-            suffix="▾",
+            suffix_icon="chevron",
         )
         self._sync()
 
     # -- display
 
     def _ellipsize(self, text: str) -> str:
-        budget = self._pw - 2 * self._pad - 22
+        budget = self._pw - 2 * self._pad - (self._isz + 12)
         if self._font.measure(text) <= budget:
             return text
         while text and self._font.measure(text + "…") > budget:
@@ -479,25 +681,18 @@ class Select(Pill):
     def _open(self) -> None:
         if not self._values:
             return
-        menu = tk.Menu(
-            self,
-            tearoff=0,
-            bg=INK2,
-            fg=PAPER,
-            activebackground=ACCENT,
-            activeforeground="#ffffff",
-            bd=0,
-            relief="flat",
-            activeborderwidth=0,
-            font=("Segoe UI", 10),
-        )
-        for i, value in enumerate(self._values):
-            mark = "●  " if i == self._index else "    "
-            menu.add_command(label=mark + value, command=lambda i=i: self._pick(i))
-        try:
-            menu.tk_popup(self.winfo_rootx(), self.winfo_rooty() + self._ph + 4)
-        finally:
-            menu.grab_release()
+        # A click on the box while its list is open first takes the focus
+        # away from the list, which closes it; without this guard the same
+        # click would then open it again at once.
+        if time.monotonic() - getattr(self, "_shut_at", 0.0) < 0.25:
+            return
+        items = [(v, (lambda i=i: self._pick(i))) for i, v in enumerate(self._values)]
+        menu = PopupMenu(self, items, checked=self._index, width=self._pw,
+                         page=self.page, on_close=self._menu_closed)
+        menu.place_under(self)
+
+    def _menu_closed(self) -> None:
+        self._shut_at = time.monotonic()
 
     def _pick(self, index: int) -> None:
         self._index = index
@@ -696,12 +891,21 @@ class Slider(tk.Canvas):
         self.delete("all")
         x0, x1 = self._span()
         cy = self._sh // 2
+        t = (self._value - self.lo) / max(1, self.hi - self.lo)
+        kx = x0 + (x1 - x0) * t
+        img = self._photo(x0, x1, cy, kx, mix(ACC1, ACC2, t))
+        if img is not None:
+            self._img = img
+            self.create_image(0, 0, image=img, anchor="nw")
+            self.create_text(
+                self._sw - 2, cy, anchor="e", fill=SOFT, font=("Consolas", 9),
+                text=f"{self._value}{self.suffix}",
+            )
+            return
         self.create_polygon(
             round_points(x0 - 4, cy - 3, x1 + 4, cy + 3, 3),
             fill=INK3, outline=INK3, smooth=True,
         )
-        t = (self._value - self.lo) / max(1, self.hi - self.lo)
-        kx = x0 + (x1 - x0) * t
         if kx > x0:
             col = mix(ACC1, ACC2, t)
             self.create_polygon(
@@ -716,6 +920,36 @@ class Slider(tk.Canvas):
             self._sw - 2, cy, anchor="e", fill=SOFT, font=("Consolas", 9),
             text=f"{self._value}{self.suffix}",
         )
+
+    def _photo(self, x0: float, x1: float, cy: int, kx: float, col: str):
+        """Track, fill and knob in one antialiased image (Tk's are aliased)."""
+        pil = _pil()
+        if pil is None:
+            return None
+        Image, ImageDraw, ImageTk = pil
+        w, h, ss = self._sw, self._sh, _SS
+        img = Image.new("RGB", (w, h), self.page)
+
+        def lay(color: str, draw) -> None:
+            nonlocal img
+            big = Image.new("L", (w * ss, h * ss), 0)
+            draw(ImageDraw.Draw(big))
+            img = Image.composite(Image.new("RGB", (w, h), color), img,
+                                  big.resize((w, h), Image.BOX))
+
+        bar = [(x0 - 4) * ss, (cy - 3) * ss]
+        lay(INK3, lambda d: d.rounded_rectangle(
+            bar + [(x1 + 4) * ss, (cy + 3) * ss], radius=3 * ss, fill=255))
+        if kx > x0:
+            lay(col, lambda d: d.rounded_rectangle(
+                bar + [kx * ss, (cy + 3) * ss], radius=3 * ss, fill=255))
+        k = self.KNOB * ss
+        lay(col, lambda d: d.ellipse(
+            [kx * ss - k, cy * ss - k, kx * ss + k, cy * ss + k], fill=255))
+        k -= 2 * ss
+        lay(PAPER, lambda d: d.ellipse(
+            [kx * ss - k, cy * ss - k, kx * ss + k, cy * ss + k], fill=255))
+        return ImageTk.PhotoImage(img)
 
     def _on_drag(self, ev: tk.Event) -> None:
         x0, x1 = self._span()
@@ -962,6 +1196,10 @@ class SquareBg(tk.Canvas):
         self._flares: list[list] = []
         self._cell_item: int | None = None
         self._at: tuple[int, int] | None = None
+        self._pointer: tuple[int, int] | None = None
+        self._ring_cols: list[str] = []
+        self._dirty: list[float] | None = None
+        self._flush_id = None
         self._alive = True
         self._tones()
         self.bind("<Configure>", lambda _e: self._rebuild())
@@ -1004,6 +1242,7 @@ class SquareBg(tk.Canvas):
         self.delete("grid", "halo", "cell", "flare")
         self._flares.clear()
         self._halo.clear()
+        self._ring_cols.clear()
         radius = self.HALO / 2
         for i in range(self.RINGS):
             r = radius * (1 - i / self.RINGS)
@@ -1012,6 +1251,7 @@ class SquareBg(tk.Canvas):
             # page, and at 0.15 on this near-black one the halo disappears.
             k = max(0.0, 1 - (r / radius) / 0.7)
             col = mix(self.page, self.color, 0.21 * k)
+            self._ring_cols.append(col)
             self._halo.append(
                 self.create_oval(
                     -9e3, -9e3, -9e3, -9e3, fill=col, outline=col, tags="halo"
@@ -1029,6 +1269,8 @@ class SquareBg(tk.Canvas):
             self.tag_lower(layer)
             self._below_content(layer)
         self._at = None
+        self._pointer = None
+        self._mark_dirty([-1e9, -1e9, 1e9, 1e9])
 
     # -- pointer
 
@@ -1043,13 +1285,85 @@ class SquareBg(tk.Canvas):
         for i, item in enumerate(self._halo):
             r = radius * (1 - i / self.RINGS)
             self.coords(item, x - r, y - r, x + r, y + r)
+        # The rings beyond ~70 % of the radius are page-coloured: only the
+        # inner part can change what a widget sits on.
+        reach = radius * 0.7 + 2
+        for px, py in filter(None, (self._pointer, (x, y))):
+            self._mark_dirty([px - reach, py - reach, px + reach, py + reach])
+        self._pointer = (x, y)
         cell = (x // self.cell, y // self.cell)
         if cell == self._at:
             return
+        for c in filter(None, (self._at, cell)):
+            cx, cy = c[0] * self.cell, c[1] * self.cell
+            self._mark_dirty([cx - 1, cy - 1, cx + self.cell + 1, cy + self.cell + 1])
         self._at = cell
         cx, cy = cell[0] * self.cell, cell[1] * self.cell
         self.coords(self._cell_item, cx, cy, cx + self.cell, cy + self.cell)
         self._flash_around(int(cell[0]), int(cell[1]))
+
+    # -- what lies behind a widget
+
+    def patch(self, x: int, y: int, width: int, height: int):
+        """The backdrop under the rectangle (x, y, width, height), as a PIL
+        image: page, halo, grid and the hovered cell, in canvas order. The
+        fading flares are left out -- thin, and gone within half a second."""
+        pil = _pil()
+        if pil is None:
+            return None
+        Image, ImageDraw, _ = pil
+        img = Image.new("RGB", (width, height), self.page)
+        d = ImageDraw.Draw(img)
+        if self._pointer is not None and self._ring_cols:
+            px, py = self._pointer[0] - x, self._pointer[1] - y
+            radius = self.HALO / 2
+            for i, col in enumerate(self._ring_cols):
+                r = radius * (1 - i / self.RINGS)
+                if px + r < 0 or py + r < 0 or px - r > width or py - r > height:
+                    continue
+                d.ellipse([px - r, py - r, px + r, py + r], fill=col, outline=col)
+        c = self.cell
+        for gx in range((x // c) * c, x + width + 1, c):
+            if 0 <= gx - x < width:
+                d.line([(gx - x, 0), (gx - x, height)], fill=self.line)
+        for gy in range((y // c) * c, y + height + 1, c):
+            if 0 <= gy - y < height:
+                d.line([(0, gy - y), (width, gy - y)], fill=self.line)
+        if self._at is not None:
+            cx, cy = self._at[0] * c - x, self._at[1] * c - y
+            d.rectangle([cx, cy, cx + c, cy + c], outline=self.hot)
+        return img
+
+    def _mark_dirty(self, box: list[float]) -> None:
+        if self._dirty is None:
+            self._dirty = list(box)
+        else:
+            d = self._dirty
+            self._dirty = [min(d[0], box[0]), min(d[1], box[1]),
+                           max(d[2], box[2]), max(d[3], box[3])]
+        if self._flush_id is None and self._alive:
+            # Coalesced: a burst of motion events repaints the widgets once.
+            self._flush_id = self.after(16, self._flush)
+
+    def _flush(self) -> None:
+        self._flush_id = None
+        box, self._dirty = self._dirty, None
+        if box is None or not self._alive or not self.winfo_exists():
+            return
+        for child in self.winfo_children():
+            redraw = getattr(child, "on_backdrop", None)
+            if redraw is None:
+                continue
+            try:
+                if not child.winfo_ismapped():
+                    continue
+                x0, y0 = child.winfo_x(), child.winfo_y()
+                x1, y1 = x0 + child.winfo_width(), y0 + child.winfo_height()
+            except tk.TclError:
+                continue
+            if x1 < box[0] or x0 > box[2] or y1 < box[1] or y0 > box[3]:
+                continue
+            redraw()
 
     def _flash_around(self, col: int, row: int) -> None:
         """Each of the eight neighbours lights up with one chance in two."""
@@ -1299,6 +1613,171 @@ class ColorPopup(tk.Toplevel):
             pass
 
 
+class PopupMenu(tk.Toplevel):
+    """A dropdown in the app's own skin, in place of a native menu.
+
+    `tk.Menu` is a Windows menu: whatever colours it is given, Windows frames
+    it in a white border. Measured: DWM accepts a border colour for the menu
+    window, returns S_OK, and the frame stays white -- Tk draws it the
+    classic way, outside DWM's reach. So the list is drawn instead, on the
+    same captionless panel as the confirmation card and the colour wheel.
+
+    `items` holds (label, command) pairs; None is a separator, and a command
+    of None makes a greyed, informative line. `checked` is the index to tick.
+    It leaves on a pick, on Escape, or when focus goes elsewhere.
+    """
+
+    ROW = 30
+    SEP = 9
+    PAD = 6
+
+    def __init__(self, parent, items: list, *, checked: int | None = None,
+                 width: int = 0, page: str = PAGE, on_close=None) -> None:
+        super().__init__(parent)
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)  # before placing: see `ask`
+        self.configure(bg=page)
+        self.items = items
+        self.checked = checked
+        self.on_close = on_close
+        self._font = tkfont.Font(font=("Segoe UI", 10))
+        self._hover: int | None = None
+        self._closed = False
+
+        text_w = max((self._font.measure(it[0]) for it in items if it), default=60)
+        self.wide = max(int(width), text_w + 2 * self.PAD + 46)
+        self._spans: list[tuple[int, int, int]] = []  # (y0, y1, index)
+        y = self.PAD
+        for i, it in enumerate(items):
+            h = self.SEP if it is None else self.ROW
+            self._spans.append((y, y + h, i))
+            y += h
+        self.high = y + self.PAD
+
+        self.cv = tk.Canvas(self, bg=page, highlightthickness=0, bd=0,
+                            width=self.wide, height=self.high, cursor="hand2")
+        self.cv.pack()
+        self._card = rounded_photo(self.wide, self.high, 10, (INK2, INK2), page,
+                                   border=HAIR)
+        self._draw()
+
+        self.cv.bind("<Motion>", self._on_motion)
+        self.cv.bind("<Leave>", lambda _e: self._set_hover(None))
+        self.cv.bind("<ButtonRelease-1>", self._on_click)
+        self.bind("<Escape>", lambda _e: self.close())
+        self.bind("<Up>", lambda _e: self._step(-1))
+        self.bind("<Down>", lambda _e: self._step(1))
+        self.bind("<Return>", lambda _e: self._choose(self._hover))
+        self.bind("<FocusOut>", lambda _e: self.close())
+        self.after(10, self._take_focus)
+
+    def _enabled(self, i: int | None) -> bool:
+        return i is not None and self.items[i] is not None and self.items[i][1] is not None
+
+    def _take_focus(self) -> None:
+        try:
+            self.focus_force()
+        except tk.TclError:
+            pass
+
+    def place_at(self, x: int, y: int, above: int = 0) -> None:
+        """Open at (x, y); flip above `y - above` when it would leave the
+        screen at the bottom."""
+        screen_h = self.winfo_screenheight()
+        if y + self.high > screen_h - 8 and y - above - self.high > 0:
+            y = y - above - self.high - 8
+        self.geometry("+%d+%d" % (int(x), int(y)))
+        self.update_idletasks()
+        self.geometry("+%d+%d" % (int(x), int(y)))
+
+    def place_under(self, widget) -> None:
+        widget.update_idletasks()
+        self.place_at(widget.winfo_rootx(),
+                      widget.winfo_rooty() + widget.winfo_height() + 6,
+                      above=widget.winfo_height() + 6)
+
+    # -- painting
+
+    def _draw(self) -> None:
+        cv = self.cv
+        cv.delete("all")
+        if self._card is not None:
+            cv.create_image(0, 0, image=self._card, anchor="nw")
+        p = self.PAD
+        self._lit = None
+        for y0, y1, i in self._spans:
+            it = self.items[i]
+            if it is None:
+                mid = (y0 + y1) // 2
+                cv.create_line(p + 8, mid, self.wide - p - 8, mid, fill=HAIR)
+                continue
+            if i == self._hover and self._enabled(i):
+                self._lit = rounded_photo(self.wide - 2 * p, y1 - y0 - 2, 7,
+                                          (INK3, INK3), INK2)
+                if self._lit is not None:
+                    cv.create_image(p, y0 + 1, image=self._lit, anchor="nw")
+            if i == self.checked:
+                self._tick = icon_photo("check", 14, ACCENT)
+                if self._tick is not None:
+                    cv.create_image(p + 9, (y0 + y1) // 2, image=self._tick, anchor="w")
+            ink = PAPER if self._enabled(i) else FAINT
+            if i == self.checked:
+                ink = PAPER
+            cv.create_text(p + 30, (y0 + y1) // 2, text=it[0], fill=ink,
+                           font=self._font, anchor="w")
+
+    # -- events
+
+    def _row_at(self, y: int) -> int | None:
+        for y0, y1, i in self._spans:
+            if y0 <= y < y1:
+                return i
+        return None
+
+    def _set_hover(self, i: int | None) -> None:
+        if i != self._hover:
+            self._hover = i
+            self._draw()
+
+    def _on_motion(self, ev) -> None:
+        i = self._row_at(ev.y)
+        self._set_hover(i if self._enabled(i) else None)
+
+    def _step(self, delta: int) -> None:
+        live = [i for i in range(len(self.items)) if self._enabled(i)]
+        if not live:
+            return
+        if self._hover not in live:
+            start = self.checked if self.checked in live else (live[0] if delta > 0 else live[-1])
+            self._set_hover(start)
+            return
+        k = live.index(self._hover)
+        self._set_hover(live[(k + delta) % len(live)])
+
+    def _on_click(self, ev) -> None:
+        if 0 <= ev.x <= self.wide:
+            self._choose(self._row_at(ev.y))
+
+    def _choose(self, i: int | None) -> None:
+        if not self._enabled(i):
+            return
+        command = self.items[i][1]
+        # Closed first: the command may open a window that should get focus.
+        self.close()
+        command()
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.destroy()
+        except tk.TclError:
+            pass
+        if self.on_close is not None:
+            self.on_close()
+
+
 class ColorDot(tk.Canvas):
     """One dot showing the current colour; opens the wheel when clicked."""
 
@@ -1329,15 +1808,23 @@ class ColorDot(tk.Canvas):
         self._hover = on
         self._draw()
 
+    def on_backdrop(self) -> None:
+        self._draw()
+
     def _draw(self) -> None:
         self.delete("all")
         cy = self._h // 2
         cx = 15
         r = 8.0 if self._hover else 7.0
         ring = mix(self.page, self._value, 0.55 if self._hover else 0.35)
-        self.create_oval(cx - r - 4, cy - r - 4, cx + r + 4, cy + r + 4, outline=ring)
-        self.create_oval(cx - r, cy - r, cx + r, cy + r,
-                         fill=self._value, outline=self._value)
+        self._img = disc_photo(self, self._width, self._h, cx, cy,
+                               [(r + 4, ring, 1), (r, self._value, 0)], self.page)
+        if self._img is not None:
+            self.create_image(0, 0, image=self._img, anchor="nw")
+        else:
+            self.create_oval(cx - r - 4, cy - r - 4, cx + r + 4, cy + r + 4, outline=ring)
+            self.create_oval(cx - r, cy - r, cx + r, cy + r,
+                             fill=self._value, outline=self._value)
         if self._label:
             self.create_text(30, cy, text=self._label, fill=SOFT,
                              font=self._font, anchor="w")
@@ -1521,8 +2008,15 @@ def ask(parent, title: str, body: str, *, ok: str = "Confirmer",
     """
     win = tk.Toplevel(parent)
     win.overrideredirect(True)
+    # The card has no caption, so Windows does not stack it as the main
+    # window's child: with "Au premier plan" on, the main window sat above it
+    # while the grab below kept every click away from the main window -- an
+    # invisible modal, and an app that looked dead. Keep it on top. Set
+    # before the geometry: applied after, it sends the card to the corner.
+    # No `transient` either: on a captionless window it does nothing useful
+    # and, measured, races the placement back to (0, 0) about half the time.
+    win.attributes("-topmost", True)
     win.configure(bg=page)
-    win.transient(parent.winfo_toplevel())
     result = {"ok": False}
 
     wide, pad = 380, 20
@@ -1575,7 +2069,22 @@ def ask(parent, title: str, body: str, *, ok: str = "Confirmer",
     root = parent.winfo_toplevel()
     x = root.winfo_rootx() + (root.winfo_width() - wide) // 2
     y = root.winfo_rooty() + (root.winfo_height() - high) // 3
-    win.geometry("+%d+%d" % (max(0, x), max(0, y)))
+    spot = "+%d+%d" % (max(0, x), max(0, y))
+    win.geometry(spot)
+    # Mapping a captionless topmost window can drop a position set before
+    # it was shown; setting it again once mapped holds (20 out of 20).
+    win.update()
+    win.geometry(spot)
+    win.lift()
+    # A click on the main window's caption escapes the grab and raises it:
+    # put the card back above it. A loop that dies with the card, rather
+    # than a binding on the main window that every call would add to.
+    def keep_above() -> None:
+        if win.winfo_exists():
+            win.lift()
+            win.after(400, keep_above)
+
+    win.after(400, keep_above)
     try:
         win.grab_set()
         win.focus_force()

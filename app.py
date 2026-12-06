@@ -4,6 +4,7 @@ Lancement :  python app.py
 """
 from __future__ import annotations
 
+import json
 import os
 import queue
 import subprocess
@@ -104,6 +105,58 @@ def write_glossary(text: str) -> None:
             print(text.strip(), file=f)
     except Exception:
         pass
+
+
+# Everything the user tunes, so the app reopens the way it was left: window,
+# text size, colour, source, languages, model, the subtitle strip. One file per
+# copy of the app, like the glossary, so the stable and research copies keep
+# their own.
+SETTINGS_PATH = os.path.join(APP_DIR, "settings.json")
+
+
+def read_settings() -> dict:
+    """The saved settings, or {} when there are none or they cannot be read."""
+    try:
+        with open(SETTINGS_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def write_settings(data: dict) -> None:
+    # Written beside and renamed over it: a crash mid-write cannot leave half
+    # a file that would then reset everything at the next start.
+    tmp = SETTINGS_PATH + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, SETTINGS_PATH)
+    except Exception:
+        pass
+
+
+def on_screen(geometry: str) -> bool:
+    """Whether a saved "WxH+X+Y" still lands on a monitor.
+
+    A window saved on a second screen that has since been unplugged would
+    otherwise reopen out of reach. The test is the caption's left end, the
+    part that has to be visible for the window to be dragged back.
+    """
+    import re
+
+    m = re.match(r"^(\d+)x(\d+)([+-]-?\d+)([+-]-?\d+)$", geometry or "")
+    if not m:
+        return False
+    x, y = int(m.group(3)), int(m.group(4))
+    try:
+        import ctypes
+
+        metric = ctypes.windll.user32.GetSystemMetrics
+        vx, vy, vw, vh = metric(76), metric(77), metric(78), metric(79)
+    except Exception:
+        return True
+    return vx <= x + 60 <= vx + vw and vy <= y + 10 <= vy + vh
 
 
 def as_hotwords(text: str) -> str:
@@ -226,8 +279,15 @@ class App(tk.Tk):
 
         self._build_ui()
         self.refresh_devices()
+        self._normal_geometry = self.geometry()
+        self._restore_settings(read_settings())
+        self._saved_settings = self._settings_snapshot()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        # Space starts and stops, as in a media player. Bound on this window
+        # only, so the glossary and the strip's settings keep their own keys.
+        self.bind("<space>", self._space_toggle)
         self.after(100, self._pump)
+        self.after(1500, self._autosave)
 
     # ---------------------------------------------------------------- UI
 
@@ -308,8 +368,8 @@ class App(tk.Tk):
         )
         self.cb_device.pack(side="left")
         w.Pill(
-            row, "↻", self.refresh_devices, page=w.INK, fill=w.INK2, fg=w.SOFT,
-            width=34, height=34, font=("Segoe UI", 11),
+            row, "", self.refresh_devices, page=w.INK, fill=w.INK2, fg=w.SOFT,
+            width=34, height=34, icon="refresh",
         ).pack(side="left", padx=(6, 0))
 
         col = tk.Frame(bar, bg=w.INK)
@@ -330,8 +390,8 @@ class App(tk.Tk):
                                  on_change=self._model_chosen)
         self.cb_model.pack(side="left")
         self.btn_preload = w.Pill(
-            row, "⤓", self.preload_model, page=w.INK, fill=w.INK2, fg=w.SOFT,
-            width=34, height=34, font=("Segoe UI", 11),
+            row, "", self.preload_model, page=w.INK, fill=w.INK2, fg=w.SOFT,
+            width=34, height=34, icon="download",
         )
         self.btn_preload.pack(side="left", padx=(6, 0))
         self._fill_models()
@@ -344,8 +404,8 @@ class App(tk.Tk):
         row = tk.Frame(col, bg=w.INK)
         row.pack(anchor="w")
         self.btn_start = w.Pill(
-            row, "▶   Démarrer", self.toggle, page=w.INK, grad=w.GRAD,
-            fg="#ffffff", height=36, pad=22,
+            row, "Démarrer", self.toggle, page=w.INK, grad=w.GRAD,
+            fg="#ffffff", height=36, pad=22, icon="play",
         )
         self.btn_start.pack(side="left")
         self.wave = w.Wave(row, page=w.INK, height=36)
@@ -364,8 +424,8 @@ class App(tk.Tk):
             command=self._toggle_overlay,
         )
         self.btn_gear = w.Pill(
-            self.bg, "⚙", self.open_settings, page=w.PAGE, fill=w.INK2, fg=w.SOFT,
-            width=36, height=32, font=("Segoe UI", 11),
+            self.bg, "", self.open_settings, page=w.PAGE, fill=w.INK2, fg=w.SOFT,
+            width=36, height=32, icon="settings",
         )
         self.btn_gloss = w.Pill(
             self.bg, "Glossaire", self.open_glossary, page=w.PAGE, fill=w.INK2,
@@ -418,8 +478,8 @@ class App(tk.Tk):
         )
         # Shown instead of the whole control card when the window is tiny.
         self.btn_mini = w.Pill(
-            self.bg, "▶", self.toggle, page=w.PAGE, grad=w.GRAD, fg="#ffffff",
-            width=40, height=32, font=("Segoe UI", 11),
+            self.bg, "", self.toggle, page=w.PAGE, grad=w.GRAD, fg="#ffffff",
+            width=40, height=32, icon="play",
         )
         self._chips_l = [
             self.tg_overlay, self.btn_gear, self.tg_lyrics, self.tg_archive,
@@ -454,7 +514,7 @@ class App(tk.Tk):
         # ---- status line
         self.it_dot = self.bg.create_oval(0, 0, 0, 0, fill=w.FAINT, outline="", tags="fg")
         self.it_status = self.bg.create_text(
-            0, 0, anchor="w", text="Prêt. Choisis une source, puis Démarrer.",
+            0, 0, anchor="w", text="Prêt. Choisis une source, puis Démarrer (Espace).",
             fill=w.SOFT, font=("Segoe UI", 9), tags="fg",
         )
         self.it_stats = self.bg.create_text(
@@ -1199,6 +1259,21 @@ class App(tk.Tk):
         else:
             self.start()
 
+    def _space_toggle(self, ev) -> str | None:
+        """Space bar: start or stop, unless the space is being typed.
+
+        The window's own binding runs after the widget's, so in the search
+        box a space is inserted first and would then also stop the session.
+        A field the user can type in keeps its space to itself.
+        """
+        widget = ev.widget
+        if isinstance(widget, (tk.Entry, ttk.Entry)):
+            return None
+        if isinstance(widget, tk.Text) and str(widget.cget("state")) == "normal":
+            return None
+        self.toggle()
+        return "break"
+
     def _selected_device(self) -> audio.Device | None:
         idx = self.cb_device.current()
         if idx < 0 or idx >= len(self.devices):
@@ -1239,7 +1314,12 @@ class App(tk.Tk):
         self.running = True
         self._stop_evt.clear()
         self.btn_start.set_style(grad=w.GRAD_STOP)
-        self.btn_start.set_text("⏹   Arrêter")
+        self.btn_start.set_text("Arrêter")
+        self.btn_start.set_icon("stop")
+        # The small button stands in for the big one in a tiny window:
+        # it has to say "stop" too, or a running session looks idle.
+        self.btn_mini.set_style(grad=w.GRAD_STOP)
+        self.btn_mini.set_icon("stop")
         for sel in (self.cb_device, self.cb_model, self.cb_lang, self.cb_target):
             sel.configure(state="disabled")
         self.btn_preload.set_enabled(False)
@@ -1490,7 +1570,10 @@ class App(tk.Tk):
             self.live_tr.stop()
             self.live_tr = None
         self.btn_start.set_style(grad=w.GRAD)
-        self.btn_start.set_text("▶   Démarrer")
+        self.btn_start.set_text("Démarrer")
+        self.btn_start.set_icon("play")
+        self.btn_mini.set_style(grad=w.GRAD)
+        self.btn_mini.set_icon("play")
         for sel in (self.cb_device, self.cb_model, self.cb_lang):
             sel.configure(state="readonly")
         self.cb_target.configure(
@@ -1605,7 +1688,123 @@ class App(tk.Tk):
             w.ask(self, "Ouverture impossible", str(exc),
                   ok="Fermer", cancel=None)
 
+    # ------------------------------------------------------------ settings
+
+    def _settings_snapshot(self) -> dict:
+        strip = self.overlay.settings() if self.overlay is not None else self.overlay_settings
+        lang = LANG_CHOICES[max(0, self.cb_lang.current())][1]
+        return {
+            "geometry": self._normal_geometry,
+            "zoomed": self.state() == "zoomed",
+            "font_size": self._font_size,
+            "grid_color": self.grid_color,
+            "device": self.cb_device.get(),
+            "language": lang,
+            "model": self._selected_model(),
+            "translate": bool(self.var_translate.get()),
+            "target": self.target_lang,
+            "topmost": bool(self.var_top.get()),
+            "type_speed": self.type_speed,
+            "overlay": dict(strip),
+        }
+
+    def _autosave(self) -> None:
+        """Save whatever changed, every second and a half.
+
+        One poll instead of a save call in every setter: nothing can be
+        forgotten when a control is added, and a crash loses at most the last
+        moment's change rather than the whole session's.
+        """
+        try:
+            if self.state() == "normal":
+                self._normal_geometry = self.geometry()
+            snap = self._settings_snapshot()
+            if snap != self._saved_settings:
+                write_settings(snap)
+                self._saved_settings = snap
+        except tk.TclError:
+            return  # the window is going away
+        self.after(1500, self._autosave)
+
+    def _restore_settings(self, prefs: dict) -> None:
+        """Put back what `_settings_snapshot` saved. Each entry on its own:
+        one unreadable value must not cost the others."""
+
+        def step(fn) -> None:
+            try:
+                fn()
+            except Exception:
+                pass
+
+        def font():
+            size = int(prefs["font_size"])
+            self._font_size = size
+            self._zoom(0)
+
+        def color():
+            c = str(prefs["grid_color"])
+            w._rgb(c)  # raises on anything that is not #rrggbb
+            self.sw_grid.set(c)
+            self._pick_grid_color(c)
+
+        def device():
+            values = list(self.cb_device["values"])
+            if prefs["device"] in values:
+                self.cb_device.current(values.index(prefs["device"]))
+                self._device_picked = True
+
+        def language():
+            codes = [c[1] for c in LANG_CHOICES]
+            self.cb_lang.current(codes.index(prefs["language"]))
+
+        def model():
+            labels = list(self.cb_model["values"])
+            firsts = [v.split()[0] for v in labels]
+            self.cb_model.current(firsts.index(prefs["model"]))
+
+        def target():
+            codes = [t[1] for t in translate.TARGETS]
+            i = codes.index(prefs["target"])
+            self.cb_target.current(i)
+            self._target_chosen(i)
+
+        def translating():
+            self.var_translate.set(bool(prefs["translate"]))
+            self.tg_translate.refresh()
+            self._translate_toggled()
+
+        def topmost():
+            self.var_top.set(bool(prefs["topmost"]))
+            self.tg_top.refresh()
+            self._apply_topmost()
+
+        def speed():
+            self.set_type_speed(int(prefs["type_speed"]))
+
+        def strip():
+            saved = prefs["overlay"]
+            if isinstance(saved, dict):
+                self.overlay_settings = dict(saved)
+
+        def window():
+            geo = str(prefs["geometry"])
+            if on_screen(geo):
+                self.geometry(geo)
+                self._normal_geometry = geo
+            if prefs.get("zoomed"):
+                self.state("zoomed")
+
+        for fn in (font, color, device, language, model, target, translating,
+                   topmost, speed, strip, window):
+            step(fn)
+
     def on_close(self) -> None:
+        try:
+            if self.state() == "normal":
+                self._normal_geometry = self.geometry()
+            write_settings(self._settings_snapshot())
+        except Exception:
+            pass
         self._close_settings()
         if self.overlay is not None:
             self.overlay.on_close = None

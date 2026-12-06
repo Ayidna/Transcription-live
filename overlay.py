@@ -121,30 +121,19 @@ class SubtitleOverlay(tk.Toplevel):
         )
         self._win = self.cv.create_window(0, 0, anchor="nw", window=self.txt)
 
-        self.menu = tk.Menu(
-            self,
-            tearoff=0,
-            bg=w.INK2,
-            fg=w.PAPER,
-            bd=0,
-            relief="flat",
-            activeborderwidth=0,
-            activebackground=w.ACCENT,
-            activeforeground="#ffffff",
-            font=("Segoe UI", 10),
-        )
-        self.menu.add_command(label="Réglages des sous-titres…", command=self._settings)
-        self.menu.add_separator()
-        self.menu.add_command(
-            label="Bords gauche/droit : largeur · haut/bas : taille",
-            state="disabled",
-        )
-        self.menu.add_separator()
-        self.menu.add_command(label="Texte plus grand", command=lambda: self.zoom(3))
-        self.menu.add_command(label="Texte plus petit", command=lambda: self.zoom(-3))
-        self.menu.add_command(label="Replacer", command=self.place_default)
-        self.menu.add_separator()
-        self.menu.add_command(label="Fermer les sous-titres", command=self.close)
+        # Drawn by the app, not a native `tk.Menu`: Windows frames those in
+        # white whatever their colours (see widgets.PopupMenu).
+        self.menu_items = [
+            ("Réglages des sous-titres…", self._settings),
+            None,
+            ("Bords gauche/droit : largeur · haut/bas : taille", None),
+            None,
+            ("Texte plus grand", lambda: self.zoom(3)),
+            ("Texte plus petit", lambda: self.zoom(-3)),
+            ("Replacer", self.place_default),
+            None,
+            ("Fermer les sous-titres", self.close),
+        ]
 
         for widget in (self, self.cv, self.txt):
             widget.bind("<Button-1>", self._grab)
@@ -295,10 +284,8 @@ class SubtitleOverlay(tk.Toplevel):
             self.on_change()
 
     def _popup(self, ev: tk.Event) -> None:
-        try:
-            self.menu.tk_popup(ev.x_root, ev.y_root)
-        finally:
-            self.menu.grab_release()
+        menu = w.PopupMenu(self, self.menu_items, page=w.PAGE)
+        menu.place_at(ev.x_root, ev.y_root)
 
     def _wheel(self, ev: tk.Event) -> None:
         self.zoom(3 if ev.delta > 0 else -3)

@@ -28,3 +28,5 @@ glossaire.txt
 # Les mesures et leurs extraits audio restent locales : ce sont des
 # enregistrements personnels, et les JSON portent le texte des cours.
 _bench/
+settings.json
+settings.json.tmp

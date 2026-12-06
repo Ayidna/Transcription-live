@@ -24,6 +24,12 @@ import widgets as wid  # noqa: E402
 OUT = os.path.join(os.getcwd(), "_ui_check")
 os.makedirs(OUT, exist_ok=True)
 
+# The window saves its settings while it runs. A test run zooms, recolours and
+# toggles everything, so it must write to its own file, never the user's.
+app_mod.SETTINGS_PATH = os.path.join(OUT, "settings_test.json")
+if os.path.exists(app_mod.SETTINGS_PATH):
+    os.remove(app_mod.SETTINGS_PATH)
+
 failures: list[str] = []
 
 
@@ -1540,6 +1546,244 @@ check("un echec de chargement a son propre message", "modelfailed" in _pump25)
 check("demarrer desactive le bouton",
       "self.btn_preload.set_enabled(False)"
       in _inspect.getsource(app_mod.App.start))
+
+import json as _json26  # noqa: E402
+import tkinter as _tk26  # noqa: E402
+
+print("")
+print("[26] la confirmation reste devant une fenetre au premier plan")
+
+# The crash report: with "Au premier plan" on, the delete confirmation opened
+# *behind* the main window while its grab kept every click away -- the app
+# looked frozen. Measured: the card was mapped, at the right spot, invisible.
+ui26 = app_mod.App()
+settle(ui26, 3)
+check("les reglages du test vont dans _ui_check, pas chez l-utilisateur",
+      app_mod.SETTINGS_PATH.startswith(OUT))
+ui26.attributes("-topmost", True)
+settle(ui26, 2)
+_seen26: dict = {}
+
+
+def _tops26(node, out):
+    for kid in node.winfo_children():
+        if isinstance(kid, _tk26.Toplevel):
+            out.append(kid)
+        _tops26(kid, out)
+    return out
+
+
+def _peek26():
+    tops = _tops26(ui26, [])
+    if not tops:
+        ui26.after(100, _peek26)
+        return
+    card = tops[-1]
+    card.update()
+    _seen26.update(
+        top=int(card.attributes("-topmost")), mapped=card.winfo_ismapped(),
+        cx=card.winfo_rootx() + card.winfo_width() // 2,
+        cy=card.winfo_rooty() + card.winfo_height() // 2,
+    )
+    pills = [k for k in card.winfo_children()]
+    stack = list(pills)
+    found = []
+    while stack:
+        k = stack.pop(0)
+        if type(k).__name__ == "Pill":
+            found.append(k)
+        stack.extend(k.winfo_children())
+    found[0].command()  # "Annuler"
+
+
+ui26.after(300, _peek26)
+_ans26 = wid.ask(ui26.transcripts, "Supprimer ce cours ?", "Corps du message.",
+                 ok="Supprimer", danger=True)
+check("la carte est marquee au premier plan", _seen26.get("top") == 1, str(_seen26))
+check("elle est bien affichee", _seen26.get("mapped") == 1)
+_rx, _ry = ui26.winfo_rootx(), ui26.winfo_rooty()
+check("et posee dans la fenetre, pas au coin de l-ecran",
+      _rx < _seen26.get("cx", -1) < _rx + ui26.winfo_width()
+      and _ry < _seen26.get("cy", -1) < _ry + ui26.winfo_height(),
+      f"centre {_seen26.get('cx')},{_seen26.get('cy')}")
+check("Annuler repond non", _ans26 is False)
+ui26.attributes("-topmost", False)
+
+print("")
+print("[27] les reglages survivent a la fermeture")
+
+ui26._font_size = 18
+ui26._zoom(4)
+ui26.sw_grid.set("#53a8a0")
+ui26._pick_grid_color("#53a8a0")
+ui26.set_type_speed(5)
+ui26.overlay_settings = {"font_size": 31, "opacity": 55}
+_snap27 = ui26._settings_snapshot()
+app_mod.write_settings(_snap27)
+with open(app_mod.SETTINGS_PATH, encoding="utf-8") as _f27:
+    _disk27 = _json26.load(_f27)
+check("le fichier est du JSON lisible", _disk27 == _snap27)
+check("il porte taille, couleur, modele, source, bandeau",
+      all(k in _disk27 for k in ("font_size", "grid_color", "model", "device", "overlay")))
+
+ui26._zoom(-10)
+ui26._pick_grid_color("#cf5a53")
+ui26.set_type_speed(1)
+ui26.overlay_settings = {}
+ui26._restore_settings(app_mod.read_settings())
+check("la taille du texte revient", ui26._font_size == 22, str(ui26._font_size))
+check("la couleur du fond revient",
+      ui26.grid_color == "#53a8a0" and ui26.sw_grid.get() == "#53a8a0")
+check("la vitesse d-ecriture revient", ui26.type_speed == 5)
+check("les reglages du bandeau reviennent", ui26.overlay_settings.get("font_size") == 31)
+
+_before27 = ui26._font_size
+try:
+    ui26._restore_settings({"font_size": "abc", "grid_color": "pas une couleur",
+                            "geometry": "n-importe", "model": "inconnu"})
+    _ok27 = True
+except Exception as _e27:  # noqa: BLE001
+    _ok27 = False
+check("des valeurs corrompues sont ignorees sans planter",
+      _ok27 and ui26._font_size == _before27)
+check("une fenetre sur un ecran debranche n-est pas restauree hors de vue",
+      app_mod.on_screen("800x600+100+100")
+      and not app_mod.on_screen("800x600+99999+99999"))
+
+ui26._zoom(2)
+ui26._autosave()
+check("la sauvegarde automatique suit un changement",
+      app_mod.read_settings().get("font_size") == ui26._font_size)
+check("et ne laisse pas de fichier temporaire",
+      not os.path.exists(app_mod.SETTINGS_PATH + ".tmp"))
+
+print("")
+print("[28] icones SVG a la place des symboles")
+
+import icons as _icons28  # noqa: E402
+
+for _n28 in ("play", "stop", "refresh", "download", "settings", "trash", "folder",
+             "chevron"):
+    _img28 = _icons28.image(_n28, 16, "#ffffff")
+    check(f"icone {_n28} dessinee",
+          _img28 is not None and _img28.getchannel("A").getbbox() is not None)
+_arc28 = _icons28.parse_path("M0 0A5 5 0 0 1 10 0")[0][0]
+check("les arcs SVG sont suivis jusqu-au bout",
+      abs(_arc28[-1][0] - 10) < 1e-6 and abs(min(p[1] for p in _arc28) + 5) < 0.2,
+      f"fin {_arc28[-1]}, creux {min(p[1] for p in _arc28):.2f}")
+_src28 = _inspect.getsource(app_mod.App._build_ui)
+check("plus de symbole police dans les boutons",
+      not any(g in _src28 for g in ("\u2699", "\u21bb", "\u2913", "\u25b6")))
+check("demarrer porte l-icone lecture", ui26.btn_start._icon == "play")
+check("la corbeille est une icone", ui26.transcripts.btn_delete._icon == "trash")
+check("la fleche des listes est une icone", ui26.cb_lang._suffix_icon == "chevron")
+
+print("")
+print("[29] Espace demarre et arrete")
+
+
+class _Ev29:
+    def __init__(self, widget):
+        self.widget = widget
+
+
+_calls29: list = []
+ui26.toggle = lambda: _calls29.append(1)
+ui26._space_toggle(_Ev29(ui26))
+check("Espace sur la fenetre bascule", len(_calls29) == 1)
+ui26._space_toggle(_Ev29(ui26.transcripts.q))
+check("mais pas dans le champ de recherche", len(_calls29) == 1)
+ui26._space_toggle(_Ev29(ui26.txt))
+check("ni bloque par le texte transcrit, non editable", len(_calls29) == 2)
+_box29 = _tk26.Text(ui26)
+ui26._space_toggle(_Ev29(_box29))
+check("un champ ou l-on ecrit garde son espace", len(_calls29) == 2)
+_box29.destroy()
+
+print("")
+print("[30] les boutons laissent voir le fond derriere leurs coins")
+
+settle(ui26, 2)
+_pill30 = ui26.tg_lyrics
+_x30, _y30 = _pill30.winfo_x(), _pill30.winfo_y()
+_w30, _h30 = _pill30.winfo_width(), _pill30.winfo_height()
+ui26.bg._pointer = (_x30 + 6, _y30 + 6)
+_patch30 = ui26.bg.patch(_x30, _y30, _w30, _h30)
+check("le fond sait se dessiner sous un bouton", _patch30 is not None)
+check("le halo y est visible", _patch30.getpixel((0, 0)) != wid._rgb(wid.PAGE),
+      str(_patch30.getpixel((0, 0))))
+_img30 = wid.compose_round(_w30, _h30, _h30 // 2, (wid.INK2, wid.INK2), _patch30)
+check("le coin du bouton montre ce fond, pas un rectangle noir",
+      _img30.getpixel((0, 0)) == _patch30.getpixel((0, 0)))
+check("chaque puce du fond se redessine quand le halo passe",
+      all(hasattr(c, "on_backdrop") for c in (ui26.tg_lyrics, ui26.btn_gear, ui26.sw_grid)))
+_row30 = [wid.compose_round(120, 34, 17, wid.GRAD, wid.PAGE).getpixel((x, 17))
+          for x in range(120)]
+check("le degrade n-a plus de liseré clair au bord",
+      max(c[0] for c in _row30) <= wid._rgb(wid.ACC1)[0])
+ui26.bg._pointer = None
+
+print("")
+print("[31] des menus dessines, sans le cadre blanc de Windows")
+
+_wsrc31 = open(os.path.join(os.getcwd(), "widgets.py"), encoding="utf-8").read()
+_osrc31 = open(os.path.join(os.getcwd(), "overlay.py"), encoding="utf-8").read()
+check("plus aucun tk.Menu natif",
+      "tk.Menu(" not in _wsrc31 and "tk.Menu(" not in _osrc31)
+
+
+def _menus31(node):
+    out = []
+    for kid in node.winfo_children():
+        if isinstance(kid, wid.PopupMenu):
+            out.append(kid)
+        out += _menus31(kid)
+    return out
+
+
+ui26.cb_lang.current(0)
+ui26.cb_lang._shut_at = 0.0
+ui26.cb_lang._open()
+settle(ui26, 2)
+_m31 = _menus31(ui26)
+check("la liste s-ouvre en panneau dessine", len(_m31) == 1)
+if _m31:
+    _m31 = _m31[0]
+    check("sous la liste deroulante",
+          abs(_m31.winfo_rooty() - (ui26.cb_lang.winfo_rooty()
+                                    + ui26.cb_lang.winfo_height() + 6)) <= 2,
+          f"{_m31.winfo_rooty()} vs {ui26.cb_lang.winfo_rooty()}")
+    check("au premier plan", int(_m31.attributes("-topmost")) == 1)
+    check("l-element courant est coche", _m31.checked == 0)
+    _m31._step(1)
+    check("la premiere fleche se pose sur l-element coche", _m31._hover == 0)
+    _m31._step(1)
+    check("la suivante descend d-une ligne", _m31._hover == 1)
+    _m31._choose(_m31._hover)
+    settle(ui26, 1)
+    check("Entree choisit et ferme",
+          ui26.cb_lang.current() == 1 and not _menus31(ui26))
+    ui26.cb_lang._open()
+    settle(ui26, 1)
+    check("rouvrir aussitot apres fermeture ne la rouvre pas",
+          not _menus31(ui26))
+    ui26.cb_lang._shut_at = 0.0
+
+_items31 = [("Actif", lambda: _hits31.append("a")), None, ("Info", None)]
+_hits31: list = []
+_pm31 = wid.PopupMenu(ui26, _items31)
+_pm31._choose(2)
+_pm31._choose(1)
+check("une ligne d-information ou un separateur ne declenchent rien",
+      not _hits31 and _pm31.winfo_exists())
+# A synthetic key only reaches a window that holds the focus.
+_pm31.focus_force()
+settle(ui26, 2)
+_pm31.event_generate("<Escape>")
+settle(ui26, 1)
+check("Echap ferme le menu", not _pm31.winfo_exists())
+
+ui26.destroy()
 
 print("\nVERDICT :", "UI OK" if not failures else f"ECHECS -> {failures}")
 sys.exit(1 if failures else 0)

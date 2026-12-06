@@ -223,12 +223,12 @@ class ArchiveView(tk.Frame):
         tools = tk.Frame(self.side, bg=page)
         tools.pack(fill="x", padx=(0, 12), pady=(10, 2))
         self.btn_delete = w.Pill(
-            tools, "🗑", self._delete, page=page,
+            tools, "", self._delete, page=page, icon="trash",
             fill=w.INK2, fg=w.SOFT, height=30, width=40, pad=0,
         )
         self.btn_delete.pack(side="right")
         self.btn_folder = w.Pill(
-            tools, "📂  Dossier", self._open_folder, page=page,
+            tools, "Dossier", self._open_folder, page=page, icon="folder",
             fill=w.INK2, fg=w.SOFT, height=30, align="center",
         )
         self.btn_folder.pack(side="left", fill="x", expand=True, padx=(0, 8))
