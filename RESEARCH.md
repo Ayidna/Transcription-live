@@ -635,3 +635,47 @@ ensuite arrêter la valeur.
 3. **Les points 3 et 4 du §13 tiennent** (AlignAtt fidèle ; ne plus rogner du
    tout). Le point 4 devient plus plausible : si le bénéfice sature et que le
    coût est linéaire, le plafond est fixé par le tampon, pas par la précision.
+
+### Après correction : le désordre était le défaut
+
+Correctif choisi : **une garde au figement** plutôt qu'un meilleur filtre. Un
+premier candidat ancrait le filtre sur le texte des mots retenus ; mesuré dans le
+même processus que le code d'origine, il passait de 58 à 44 doubles au total mais
+en ajoutait à 3 s (9 → 15) — il déplaçait l'heuristique sans rien garantir, et a
+été rejeté. La garde refuse au figement un mot qui répète le précédent sur de
+l'audio qui le chevauche : c'est la négation exacte du critère du détecteur, donc
+zéro double par construction, et un vrai « that that » passe. Elle exige des
+horodatages absolus dans `state.committed`, ce qui corrige au passage la dent de
+scie qui faussait le détecteur.
+
+Même jeu, 960 rejeux, code corrigé :
+
+| `keep_s` | écart hors-ligne | mots repris | affichage p50 | tampon max | doubles |
+|---|---|---|---|---|---|
+| 0 s | 17,0 % | 32,3 % | 0,86 s | 3,53 s | 0 |
+| 1 s | 12,3 % | 27,8 % | 0,86 s | 4,56 s | 0 |
+| 2 s | 10,0 % | 25,3 % | 0,80 s | 5,14 s | 0 |
+| 3 s | 9,6 % | 24,0 % | 0,81 s | 6,00 s | 0 |
+| 4 s | 8,0 % | 22,8 % | 0,81 s | 6,83 s | 0 |
+| 6 s | 5,5 % | 22,2 % | 0,82 s | 8,37 s | 0 |
+
+**Zéro double, partout.** Et la non-monotonie a disparu : l'écart décroît
+régulièrement, ce qui confirme que le désordre des trois premiers jeux venait du
+défaut et non de l'échantillon.
+
+**La rétention contre son absence** est maintenant nette : cinq comparaisons,
+p ≤ 0,004, 15 à 17 extraits sur 20 plus bas, Hodges-Lehmann de +5,7 à
++8,6 points.
+
+**Au-delà de la première seconde**, aucune paire n'est significative (plus petit
+p = 0,088) et la tendance non plus : pente médiane −0,19 point par seconde,
+11 extraits sur 20, p = 0,099. Le coût, lui, est certain : +0,8 s de tampon et
++7 ms de décodage par seconde. **`keep_s = 2.0` est conservé, mais pas comme un
+optimum** : comme une marge au-delà de la marche qui compte, à coût faible. La
+justification du §13 (« 2 s est la meilleure valeur ») était fausse, la valeur
+ne l'est pas.
+
+Reste ouvert : départager 1 à 6 s demanderait bien plus d'extraits — l'effet
+recherché, s'il existe, est de l'ordre de 0,2 point par seconde ; et le plafond
+réel sera fixé par le tampon sur les énoncés longs, pas par la précision.
+

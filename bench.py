@@ -308,9 +308,9 @@ class Tracker:
             if i not in self.committed_t:
                 self.committed_t[i] = t
                 self.committed_c[i] = cycle
-                # Committed words keep buffer-relative timestamps, and the
-                # buffer started at abs_off on the cycle that committed them.
-                self.audio_end[i] = abs_off + w.end
+                # Committed words carry absolute timestamps, so abs_off is
+                # not added here; `streaming.step` applies it at the commit.
+                self.audio_end[i] = w.end
 
     def rows(self, final_committed: list) -> list[dict]:
         out = []
@@ -422,13 +422,6 @@ def replay(tr, audio: np.ndarray, policy: str, step_s: float = 0.65,
     abs_off = 0.0
     sim_t = min(step_s, total)  # nothing to decode before the audio arrives
     stale = 0
-    # Committed words, in the audio's own time frame. The double detector
-    # below needs that frame and cannot rebuild it: a committed word keeps the
-    # timestamps of the buffer it was decoded in, and every trim moves that
-    # buffer's origin, so the spans of two words committed on either side of a
-    # trim are not comparable. Only this loop knows the origin, and only until
-    # the trim is applied.
-    com_abs: list[tuple[str, float, float]] = []
 
     while len(cycles) < max_cycles:
         if sim_t <= abs_off:
@@ -448,9 +441,6 @@ def replay(tr, audio: np.ndarray, policy: str, step_s: float = 0.65,
 
         tk.observe(visible_at, st.state.committed, st.state.pending, abs_off,
                    cycle=len(cycles))
-        for w in st.state.committed[len(com_abs):]:
-            com_abs.append((streaming._norm(w.text),
-                            abs_off + w.start, abs_off + w.end))
         cycles.append(
             {
                 "sim_t_s": round(visible_at, 3),
@@ -476,14 +466,18 @@ def replay(tr, audio: np.ndarray, policy: str, step_s: float = 0.65,
     # two adjacent committed words with the same text whose spans overlap;
     # "that that" in genuine speech does not overlap itself.
     #
-    # Read from `com_abs`, not from `st.state.committed`: the latter mixes
-    # time frames, which made this count 47 doubles on a 20-clip sweep at zero
-    # retention -- where the mechanism it watches cannot run at all. Every one
-    # of them was a word whose buffer-relative start sat below the end of a
-    # word decoded one trim earlier.
+    # This read is only sound because committed words carry absolute
+    # timestamps. While they kept the timestamps of the buffer they were
+    # decoded in, it counted 47 doubles on a 20-clip sweep at zero retention
+    # -- where the mechanism it watches cannot run at all -- every one of them
+    # a word whose buffer-relative start sat below the end of a word decoded
+    # one trim earlier.
+    com = st.state.committed
     doubles = sum(
-        1 for a, c in zip(com_abs, com_abs[1:])
-        if a[0] and a[0] == c[0] and c[1] < a[2] - 1e-6
+        1 for a, c in zip(com, com[1:])
+        if streaming._norm(a.text) == streaming._norm(c.text)
+        and streaming._norm(a.text)
+        and c.start < a.end - 1e-6
     )
     return {
         "cycles": cycles,

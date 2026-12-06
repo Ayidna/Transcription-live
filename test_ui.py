@@ -1878,5 +1878,49 @@ check("ce qui revient dans l-hypothese n-est pas fige deux fois",
 check("et le rognage traine derriere le figement",
       abs(_t2 - 0.9) < 1e-6, "%.2f s" % _t2)
 
+
+# A drifting boundary is what the time skip cannot catch: the trim puts the
+# retention edge on a word boundary by construction, and Whisper moves its
+# boundaries between decodes. Here "deux" comes back 100 ms longer, well past
+# the 20 ms of slack, so only the commit-time guard can keep it off the screen
+# a second time.
+_kd = _st_mod.StreamingTranscriber(_FakeTr(), policy="alignatt", margin=0.5,
+                                   keep_s=2.0)
+_kd._decode = lambda a: _words(*_SPAN25[:2])
+_kd.step(_buf25(3.0))
+check("une borne qui derive passe le filtre temporel",
+      2.10 > _kd._held + 0.02,
+      "%.2f s > %.2f s" % (2.10, _kd._held + 0.02))
+_kd._decode = lambda a: _words(("un", 0.0, 1.0), ("deux", 1.0, 2.10),
+                               ("trois", 2.10, 2.40))
+_kd.step(_buf25(3.0))
+check("mais la garde au figement la refuse quand meme",
+      _kd.state.committed_text == "un deux trois", _kd.state.committed_text)
+
+# The guard must not eat a real repetition. Two identical words that do not
+# overlap are two words.
+_kr = _st_mod.StreamingTranscriber(_FakeTr(), policy="alignatt", margin=0.5,
+                                   keep_s=2.0)
+_kr._decode = lambda a: _words(("that", 0.0, 0.5), ("that", 0.5, 1.0),
+                               ("way", 1.0, 1.4))
+_kr.step(_buf25(2.0))
+check("un vrai mot repete n-est pas confondu avec un double",
+      _kr.state.committed_text == "that that way", _kr.state.committed_text)
+
+# A committed word is final, so its span must be in the audio's own frame.
+# While it kept the frame of the buffer it was decoded in, the timestamps fell
+# back to zero at every trim -- which is what made the harness count 47
+# doubles where none could exist.
+_ka = _st_mod.StreamingTranscriber(_FakeTr(), policy="alignatt", margin=0.5,
+                                   keep_s=0.0)
+_ka._decode = lambda a: _words(*_SPAN25[:2])
+_ka.step(_buf25(3.0))
+_ka._decode = lambda a: _words(("trois", 0.0, 0.9))
+_ka.step(_buf25(1.5))
+_last25 = _ka.state.committed[-1]
+check("les mots figes portent un horodatage absolu",
+      abs(_last25.start - 2.0) < 1e-6 and abs(_last25.end - 2.9) < 1e-6,
+      "%s [%.2f-%.2f]" % (_last25.text, _last25.start, _last25.end))
+
 print("\nVERDICT :", "UI OK" if not failures else f"ECHECS -> {failures}")
 sys.exit(1 if failures else 0)

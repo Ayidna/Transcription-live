@@ -279,12 +279,12 @@ hors-ligne sur 15 a 16 extraits sur 20, a latence d'affichage inchangee, parce
 que l'encodeur de Whisper rembourre a 30 s quoi qu'on lui donne : rogner
 n'achete presque rien et coute du contexte.
 
-**Deux reserves, mesurees.** La valeur de 2 s n'est pas etablie : la plage
-1–6 s n'est pas departageable sur ces donnees, et chaque seconde de retention
-coute 1 s de tampon et 9 ms de decodage. Et un mot fige **peut encore bouger a
-l'ecran** : le filtre qui ecarte ce qui a deja ete dit decide par le temps, a
-20 ms pres, a l'endroit meme ou le rognage place une frontiere de mot, ce qui
-duplique un mot sur un rejeu sur quatre. Voir
+**La valeur de 2 s n'est pas un optimum.** Presque tout le gain est dans la
+premiere seconde ; au-dela, la plage 1–6 s n'est pas departageable, et chaque
+seconde coute 0,8 s de tampon et 7 ms de decodage. **Un mot fige ne bouge plus a
+l'ecran** : le tampon rend les mots retenus au decodage suivant, et le figement
+refuse un mot qui repete le precedent sur de l'audio qui le chevauche. Les mots
+figes portent un horodatage absolu. Voir
 [RESEARCH.md](RESEARCH.md) §13 et §14.
 
 **Limite connue.** En dialogue, deux repliques enchainees en moins de 900 ms

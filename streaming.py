@@ -105,13 +105,20 @@ class StreamingTranscriber:
     # the buffer of the context the decoder needs; the two effects cannot be
     # told apart unless they are separated.
     #
-    # Swept on 8 clips x 3 interleaved repeats, against the full offline
-    # decode. Error rate, median: 12.8 % at 0 s, 8.2 % at 1 s, 3.7 % at 2 s,
-    # and no further gain that this data can tell from noise (3 s measured
-    # worse than 2 s on the median, equal on the mean). Display latency does
-    # not move anywhere on that range -- 0.854 s at 0 s, 0.835 s at 2 s --
-    # because a word is shown as provisional long before it is committed.
-    # 2 s costs 29 ms of decode, which is the 26 ms-per-second law.
+    # Measured on 20 clips from 18 recordings x 8 interleaved repeats, paired
+    # across clips (`bench.py paired`). Retention against none: 15 to 17 clips
+    # in 20 lower, p <= 0.004, and words rewritten fall from 32 % to ~24 %,
+    # with display latency unchanged. Nearly all of the gain is in the first
+    # second. Past it, the trend is -0.19 point per second, not established
+    # (p = 0.10), while the cost is certain: +0.8 s of buffer and +7 ms of
+    # decode per second. 2 s is therefore not an optimum -- 1 to 6 s cannot be
+    # told apart -- but a margin past the step that matters, at a cost that
+    # stays small.
+    #
+    # An earlier sweep on 8 clips seemed to single out 2 s. It was read on a
+    # pooled median, and on a version that committed a word twice in one replay
+    # in four, which added 0 to 4 points of error with no trend: neither
+    # artefact survives here.
     #
     # 0.0 is the published behaviour: commit and forget.
     KEEP = 2.0
@@ -132,14 +139,24 @@ class StreamingTranscriber:
         self.state = StreamState()
         self._prev: list[Word] = []
         # Seconds of committed audio still sitting at the front of the buffer
-        # because of `keep_s`. Words that end inside it are already on screen
-        # and must not be committed a second time.
+        # because of `keep_s`. Words that end inside it are already on screen,
+        # so a hypothesis hands them back and they are skipped below. That
+        # skip is a shortcut, not the guarantee: see `_last`.
         self._held = 0.0
+        # Seconds of audio already dropped from the front of the buffer, so
+        # that a committed word can be stored in the audio's own time frame
+        # rather than that of the buffer it happened to be decoded in.
+        self._abs = 0.0
+        # The last committed word, in absolute time. A word that repeats it on
+        # audio that overlaps it has already been shown, and is refused.
+        self._last: Word | None = None
 
     def reset(self) -> None:
         self.state = StreamState()
         self._prev = []
         self._held = 0.0
+        self._abs = 0.0
+        self._last = None
 
     def _decode(self, audio) -> list[Word]:
         words: list[Word] = []
@@ -191,16 +208,23 @@ class StreamingTranscriber:
 
         With `keep_s` the trim lags behind the commit: the words stay final on
         screen, but their audio stays in the buffer as context for the next
-        decode. Those words come back in the next hypothesis, so they are
-        dropped from it here — they have already had their turn.
+        decode. They come back in the next hypothesis, which is why two things
+        happen here. The retained stretch is skipped, cheaply, by time; and
+        then no word is committed that repeats the previous committed word on
+        audio overlapping it. The second is the one that holds: the first is a
+        threshold sitting on a word boundary, and Whisper moves those.
         """
         if len(audio) < 4000:  # under 0.25 s there is nothing to decode
             return 0.0
         hypothesis = self._decode(audio)
         if self._held > 0.0:
-            # A word is "already said" when its audio lies wholly inside the
-            # retained stretch. The 20 ms slack absorbs the jitter of
-            # Whisper's word boundaries, which move slightly between decodes.
+            # Drop what the retained stretch hands back. This is a shortcut,
+            # and it cannot be more than that: the trim lands on a word
+            # boundary by construction (`end - keep_s`), and Whisper moves its
+            # boundaries by a few tens of ms between decodes, so a threshold
+            # placed there is a coin flip -- measured at one duplicated word
+            # per four replays. What a word says, not when it says it, is what
+            # must not appear twice, and that is enforced at the commit.
             hypothesis = [w for w in hypothesis if w.end > self._held + 0.02]
 
         stable = 0
@@ -224,7 +248,21 @@ class StreamingTranscriber:
         trim = 0.0
         if stable:
             settled = hypothesis[:stable]
-            self.state.committed.extend(settled)
+            # A committed word is final, so it is stored in the audio's own
+            # time frame; the buffer's frame moves under it at every trim.
+            fresh = []
+            for w in settled:
+                here = Word(w.text, w.start + self._abs, w.end + self._abs)
+                if (self._last is not None
+                        and _norm(here.text) == _norm(self._last.text)
+                        and here.start < self._last.end - 1e-6):
+                    # Same word, on audio that overlaps where it was already
+                    # committed: it is on screen already. A genuine repetition
+                    # -- "that that" -- does not overlap itself, so it passes.
+                    continue
+                fresh.append(here)
+                self._last = here
+            self.state.committed.extend(fresh)
             end = settled[-1].end
             # The commit itself is final either way. `keep_s` only decides how
             # much of its audio stays behind as context for the next decode.
@@ -235,6 +273,7 @@ class StreamingTranscriber:
             rest = hypothesis[stable:]
             self._prev = [Word(w.text, w.start - trim, w.end - trim) for w in rest]
             self.state.pending = self._prev
+            self._abs += trim
         else:
             self._prev = hypothesis
             self.state.pending = hypothesis

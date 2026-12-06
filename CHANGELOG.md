@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-06 (10) — un mot figé ne s'affiche plus deux fois
+
+- **Garde au figement.** `streaming.step` refuse de figer un mot qui répète le
+  précédent sur de l'audio qui le chevauche — la négation exacte du critère du
+  détecteur, donc zéro double par construction. Un vrai « that that » ne se
+  chevauche pas lui-même et passe. Mesuré : **0 double sur 960 rejeux**, contre
+  un rejeu sur quatre avant.
+- **Horodatages absolus dans `state.committed`.** Ils gardaient le repère du
+  tampon de décodage et redescendaient à zéro à chaque rognage. `bench.py` cesse
+  de compenser à la main (`Tracker.observe`, détecteur de doubles).
+- **Un premier correctif rejeté à la mesure** : ancrer le filtre sur le texte
+  des mots retenus faisait 58 → 44 doubles mais en ajoutait à 3 s.
+- **La valeur de `keep_s` remesurée sur code propre** : l'écart décroît
+  régulièrement (17,0 % → 5,5 % de 0 à 6 s) ; la rétention contre son absence
+  donne p ≤ 0,004. Au-delà de 1 s, ni paire ni tendance établie (p = 0,099),
+  pour +0,8 s de tampon et +7 ms par seconde. **2 s conservé comme marge, pas
+  comme optimum** ; le commentaire de `KEEP` est réécrit en conséquence.
+- `test_ui.py` [25] : quatre vérifications de plus (borne qui dérive, garde,
+  vraie répétition, horodatage absolu) — 241 au total.
+
 ## 2026-12-06 (9) — la valeur de la rétention n'est pas départageable sur ce code
 
 - **Le classement de `keep_s` était lu sur la mauvaise statistique.** Trois jeux
