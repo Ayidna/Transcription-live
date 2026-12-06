@@ -271,8 +271,21 @@ bavard.
 | `max_speech_s` | 20 | la fenetre de Whisper fait 30 s : on vide avant d'y arriver |
 
 **`StreamBuffer`** — l'audio de la phrase en cours, pour le re-decodage.
-L'audio deja *valide* est jete (`trim`), donc ces mots ne sont jamais
-re-decodes : c'est ce qui empeche le cout de grimper sans fin.
+L'audio deja *valide* est jete (`trim`) **avec deux secondes de retard**
+(`keep_s`) : les mots figes restent un moment dans le tampon comme contexte du
+decodage suivant. Garder ce contexte est ce qui compte — sur 20 extraits, la
+retention fait tomber les mots repris de 39 % a 23 % et l'ecart au decodage
+hors-ligne sur 15 a 16 extraits sur 20, a latence d'affichage inchangee, parce
+que l'encodeur de Whisper rembourre a 30 s quoi qu'on lui donne : rogner
+n'achete presque rien et coute du contexte.
+
+**La valeur de 2 s n'est pas un optimum.** Presque tout le gain est dans la
+premiere seconde ; au-dela, la plage 1–6 s n'est pas departageable, et chaque
+seconde coute 0,8 s de tampon et 7 ms de decodage. **Un mot fige ne bouge plus a
+l'ecran** : le tampon rend les mots retenus au decodage suivant, et le figement
+refuse un mot qui repete le precedent sur de l'audio qui le chevauche. Les mots
+figes portent un horodatage absolu. Voir
+[RESEARCH.md](https://github.com/Ayidna/Transcription-live/blob/beta/RESEARCH.md) §13 et §14 (branche `beta`).
 
 **Limite connue.** En dialogue, deux repliques enchainees en moins de 900 ms
 partent dans **le meme enonce**. NLLB traduit alors un bloc a deux voix. C'est

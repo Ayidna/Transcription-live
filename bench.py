@@ -308,9 +308,9 @@ class Tracker:
             if i not in self.committed_t:
                 self.committed_t[i] = t
                 self.committed_c[i] = cycle
-                # Committed words keep buffer-relative timestamps, and the
-                # buffer started at abs_off on the cycle that committed them.
-                self.audio_end[i] = abs_off + w.end
+                # Committed words carry absolute timestamps, so abs_off is
+                # not added here; `streaming.step` applies it at the commit.
+                self.audio_end[i] = w.end
 
     def rows(self, final_committed: list) -> list[dict]:
         out = []
@@ -351,8 +351,40 @@ class Tracker:
 VARIANTS: dict[str, dict] = {
     "etabli": {"drop_filler": False},   # main before the live filler filter
     "filtre": {"drop_filler": True},    # the filter wired into the live path
-    # Retention variants live on `beta`, with the keep_s implementation they
-    # need. Deciding the right value is research; main takes it once settled.
+    # AlignAtt, at three margins. The margin is its only knob: how many
+    # seconds of audio at the end of the buffer keep their words provisional.
+    # A first sweep ran each margin in its own process, where the GPU clock
+    # alone can move a cycle by 50 ms; these are interleaved against "filtre",
+    # which differs from them in the policy and nothing else.
+    #
+    # keep_s is spelled out here even where it is 0: `KEEP` is now 2.0, so
+    # these would otherwise inherit retention and stop meaning "AlignAtt as
+    # published", which is what they exist to measure.
+    "aa25": {"policy": "alignatt", "margin": 0.25, "keep_s": 0.0},
+    "aa50": {"policy": "alignatt", "margin": 0.50, "keep_s": 0.0},
+    "aa80": {"policy": "alignatt", "margin": 0.80, "keep_s": 0.0},
+    # The same two margins, but the commit no longer drags the trim with it:
+    # 2 s of committed audio stay in the buffer as context. The first sweep
+    # could not tell apart what AlignAtt costs by freezing a word too early
+    # and what it costs by starving the decoder -- its buffer fell from
+    # 3.13 s to 1.64 s. These variants hold the buffer still so the question
+    # has one answer; "la2k" is the control that retention alone changes
+    # nothing for LocalAgreement.
+    "aa25k": {"policy": "alignatt", "margin": 0.25, "keep_s": 2.0},
+    "aa80k": {"policy": "alignatt", "margin": 0.80, "keep_s": 2.0},
+    "la2k": {"keep_s": 2.0},
+    # Retention turned out to be the finding rather than AlignAtt. The value
+    # is not settled: this branch measured 2 s best, an independent replication
+    # measured 1 s and 4 s both better than 2 s. Two non-monotone series in
+    # opposite directions means neither has the power to rank them, so the
+    # sweep is run again with more repeats. `k0` is the published behaviour --
+    # commit and forget -- and has to be named now that KEEP is 2.0.
+    "k0": {"keep_s": 0.0},
+    "k1": {"keep_s": 1.0},
+    "k2": {"keep_s": 2.0},
+    "k3": {"keep_s": 3.0},
+    "k4": {"keep_s": 4.0},
+    "k6": {"keep_s": 6.0},
 }
 
 
@@ -433,6 +465,13 @@ def replay(tr, audio: np.ndarray, policy: str, step_s: float = 0.65,
     # if its boundary drifts by more than the 20 ms of slack. A real double is
     # two adjacent committed words with the same text whose spans overlap;
     # "that that" in genuine speech does not overlap itself.
+    #
+    # This read is only sound because committed words carry absolute
+    # timestamps. While they kept the timestamps of the buffer they were
+    # decoded in, it counted 47 doubles on a 20-clip sweep at zero retention
+    # -- where the mechanism it watches cannot run at all -- every one of them
+    # a word whose buffer-relative start sat below the end of a word decoded
+    # one trim earlier.
     com = st.state.committed
     doubles = sum(
         1 for a, c in zip(com, com[1:])
@@ -930,6 +969,119 @@ def cmd_compare(args) -> None:
         print(f"{name:22s} {x:11.3f} {y:11.3f} {delta:+8.3f} ({rel})")
 
 
+def _walsh_median(d: list) -> float:
+    """Hodges-Lehmann estimate of the paired shift: the median of the averages
+    of every pair of differences, itself included. It is to the Wilcoxon test
+    what the mean is to the t-test -- the size of the effect the p-value is
+    about -- and unlike the median of the differences it does not sit on one
+    observation."""
+    w = [(d[i] + d[j]) / 2.0 for i in range(len(d)) for j in range(i, len(d))]
+    return float(np.median(w))
+
+
+def cmd_paired(args) -> None:
+    """Rank the variants of one `ab` run by paired comparison across clips.
+
+    `compare` reads the pooled median of each run, which is what two sweeps of
+    `keep_s` were read on -- and they came out non-monotone in opposite
+    directions. The pooled median cannot do this job: it mixes how hard a clip
+    is with what the variant does, and clip difficulty is the larger of the
+    two by far. Here every variant meets every clip, so the comparison is
+    paired and the clip's own difficulty cancels.
+
+    The independent unit is the clip, not the replay: repeats of one clip are
+    the same audio measured again, so they are averaged into one number per
+    clip first and the test is run across clips. Treating 8 repeats of 20
+    clips as 160 observations would shrink the interval by claiming evidence
+    that is not there.
+    """
+    from scipy import stats
+
+    runs = []
+    for name in sorted(os.listdir(RUNS)):
+        if not name.endswith(".json"):
+            continue
+        doc = json.load(open(os.path.join(RUNS, name), encoding="utf-8"))
+        if doc["label"].startswith(args.label + "-"):
+            runs.append(doc)
+    if len(runs) < 2:
+        raise SystemExit(f"il faut au moins deux variantes nommees "
+                         f"{args.label}-* ; 'python bench.py list' pour voir")
+
+    # Keep the run written last for each variant: a label can be measured
+    # again, and the newest is the one the caller means.
+    byv: dict[str, dict] = {}
+    for doc in sorted(runs, key=lambda d: d["stamp"]):
+        byv[doc["config"].get("variant", doc["label"])] = doc
+    variants = list(byv)
+
+    key = args.metric
+    # Per clip, per variant: the median over repeats.
+    cells: dict[str, dict[str, float]] = {}
+    extras: dict[str, dict[str, list]] = {}
+    for v, doc in byv.items():
+        bag: dict[str, list] = {}
+        for it in doc["items"]:
+            s = it["summary"]
+            if key not in s or s[key] is None:
+                continue
+            val = float(s[key])
+            if math.isnan(val):
+                continue
+            bag.setdefault(it["audio_name"], []).append(val)
+            extras.setdefault(v, {}).setdefault("buffer_max_s", []).append(
+                float(s.get("buffer_max_s", float("nan"))))
+            extras[v].setdefault("doubles", []).append(int(s.get("doubles", 0)))
+        for clip, vals in bag.items():
+            cells.setdefault(clip, {})[v] = float(np.median(vals))
+
+    clips = sorted(c for c, row in cells.items() if len(row) == len(variants))
+    dropped = sorted(set(cells) - set(clips))
+    if len(clips) < 4:
+        raise SystemExit("moins de 4 extraits mesures par toutes les "
+                         "variantes : rien a classer")
+
+    scale = 100.0 if key in ("error_rate",) else 1.0
+    unit = "%" if scale == 100.0 else ""
+    print(f"serie    : {args.label}  ({len(clips)} extraits x "
+          f"{byv[variants[0]]['config']['repeats']} essais, "
+          f"{byv[variants[0]]['git']['commit']})")
+    print(f"metrique : {key}  (mediane par extrait, puis apparie entre extraits)")
+    if dropped:
+        print(f"ecartes  : {', '.join(dropped)} (pas mesures partout)")
+    print()
+    print(f"{'variante':10s} {'mediane':>10s} {'moyenne':>10s} {'pire':>10s} "
+          f"{'tampon max':>11s} {'doubles':>8s}")
+    for v in variants:
+        col = [cells[c][v] for c in clips]
+        bmax = max(x for x in extras.get(v, {}).get("buffer_max_s", [0])
+                   if not math.isnan(x))
+        ndub = sum(extras.get(v, {}).get("doubles", [0]))
+        print(f"{v:10s} {scale*float(np.median(col)):9.2f}{unit} "
+              f"{scale*float(np.mean(col)):9.2f}{unit} "
+              f"{scale*max(col):9.2f}{unit} {bmax:10.2f} s {ndub:8d}")
+    print()
+    print("appariement : ecart (ligne - colonne), estime de Hodges-Lehmann, "
+          "p de Wilcoxon bilateral")
+    print("un ecart negatif veut dire que la ligne mesure plus bas que la colonne")
+    print()
+    for i, a in enumerate(variants):
+        for b in variants[i + 1:]:
+            d = [cells[c][a] - cells[c][b] for c in clips]
+            wins = sum(1 for x in d if x < 0)
+            ties = sum(1 for x in d if x == 0)
+            hl = _walsh_median(d)
+            try:
+                p = float(stats.wilcoxon(d, zero_method="wilcox").pvalue)
+            except ValueError:   # every difference is zero
+                p = 1.0
+            mark = "***" if p < 0.01 else "**" if p < 0.05 else "   "
+            print(f"  {a:>6s} - {b:<6s} {scale*hl:+8.2f}{unit}  "
+                  f"p = {p:6.4f} {mark}  "
+                  f"{wins}/{len(d) - ties - wins} extraits plus bas/plus haut"
+                  + (f", {ties} ex aequo" if ties else ""))
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -975,6 +1127,11 @@ def main() -> None:
     c.add_argument("baseline")
     c.add_argument("candidate")
     c.set_defaults(func=cmd_compare)
+
+    w = sub.add_parser("paired", help="classer les variantes d-un run ab")
+    w.add_argument("label", help="le prefixe du run ab, p.ex. keep20")
+    w.add_argument("--metric", default="error_rate")
+    w.set_defaults(func=cmd_paired)
 
     args = p.parse_args()
     args.func(args)

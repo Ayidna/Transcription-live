@@ -1327,7 +1327,7 @@ _g2.ready = False
 check("sans Silero la porte laisse tout passer", _g2.push(_blk) is True)
 
 print("")
-print("[20] la fin de phrase")
+print("[20b] la fin de phrase")
 
 _det = au_mod.TurnDetector()
 check("le detecteur se charge", _det.load())
@@ -1454,6 +1454,51 @@ check("la barre de titre le porte aussi",
 _ident = _inspect.getsource(app_mod._own_taskbar_identity)
 check("et l-identite de la barre des taches en decoule",
       "APP_NAME.replace" in _ident and '"cours-live.%s"' in _ident)
+print("")
+print("[23] la politique d-affichage")
+
+
+class _FakeTr:
+    """Just enough transcriber for the policy logic."""
+    locked = "en"
+    context = ""
+    model = None
+
+
+def _words(*spans):
+    return [_st_mod.Word(t, a, b) for t, a, b in spans]
+
+
+check("LocalAgreement reste la politique par defaut",
+      _st_mod.StreamingTranscriber.POLICY == "agreement")
+
+# AlignAtt: commit what ended before the edge zone, hold the rest.
+_st = _st_mod.StreamingTranscriber(_FakeTr(), policy="alignatt", margin=0.5)
+_st._decode = lambda a: _words(("un", 0.0, 1.0), ("deux", 1.0, 2.0),
+                               ("trois", 2.0, 2.9))
+_st.step(_np.zeros(int(3.0 * 16000), dtype=_np.float32))
+check("alignatt fige ce qui est loin du bord",
+      _st.state.committed_text == "un deux", _st.state.committed_text)
+check("et retient ce qui touche le bord",
+      _st.state.pending_text == "trois", _st.state.pending_text)
+
+# LocalAgreement needs the same word twice before it commits anything.
+_st2 = _st_mod.StreamingTranscriber(_FakeTr())
+_st2._decode = lambda a: _words(("un", 0.0, 1.0), ("deux", 1.0, 2.0))
+_buf = _np.zeros(int(3.0 * 16000), dtype=_np.float32)
+_st2.step(_buf)
+check("agreement ne fige rien au premier decodage",
+      _st2.state.committed_text == "", _st2.state.committed_text or "(rien)")
+_st2.step(_buf)
+check("et fige quand deux decodages concordent",
+      _st2.state.committed_text == "un deux", _st2.state.committed_text)
+
+# Measured on 25 real utterances: at every margin AlignAtt cost more WER than
+# it saved in latency, so the default must not drift to it by accident.
+check("la marge par defaut reste celle qui a ete mesuree",
+      abs(_st_mod.StreamingTranscriber.MARGIN - 0.8) < 1e-9,
+      "%.2f s" % _st_mod.StreamingTranscriber.MARGIN)
+
 
 
 print("")
@@ -1784,6 +1829,98 @@ settle(ui26, 1)
 check("Echap ferme le menu", not _pm31.winfo_exists())
 
 ui26.destroy()
+
+print("")
+print("[32] figer un mot sans oublier son audio")
+
+# Both published policies treat "this word is final on screen" and "its audio
+# can be dropped" as one decision. They are not, and separating them is worth
+# several points of error rate here, because a decode costs only 26 ms per
+# extra second of buffer. These checks pin the mechanics, not the gain.
+_SPAN25 = (("un", 0.0, 1.0), ("deux", 1.0, 2.0), ("trois", 2.0, 2.9))
+
+
+def _buf25(seconds):
+    return _np.zeros(int(seconds * 16000), dtype=_np.float32)
+
+
+# Swept from 0 to 4 s: the median error rate fell 12.8 -> 3.7 % up to 2 s and
+# nothing beyond that was distinguishable from noise. Pinned so it cannot
+# drift back to the published 0 by accident.
+check("on garde deux secondes d-audio deja fige",
+      abs(_st_mod.StreamingTranscriber.KEEP - 2.0) < 1e-9,
+      "%.2f s" % _st_mod.StreamingTranscriber.KEEP)
+
+# Published behaviour: the trim follows the commit exactly.
+_k0 = _st_mod.StreamingTranscriber(_FakeTr(), policy="alignatt", margin=0.5,
+                                   keep_s=0.0)
+_k0._decode = lambda a: _words(*_SPAN25)
+_t0 = _k0.step(_buf25(3.0))
+check("sans retention, le rognage suit le figement",
+      abs(_t0 - 2.0) < 1e-6, "%.2f s" % _t0)
+
+# With retention the same commit happens, but the audio stays as context.
+_k = _st_mod.StreamingTranscriber(_FakeTr(), policy="alignatt", margin=0.5,
+                                  keep_s=2.0)
+_k._decode = lambda a: _words(*_SPAN25)
+_t1 = _k.step(_buf25(3.0))
+check("avec retention, le meme mot est fige",
+      _k.state.committed_text == "un deux", _k.state.committed_text)
+check("mais son audio reste dans le tampon",
+      abs(_t1) < 1e-9, "%.2f s rognes" % _t1)
+
+# The retained words come back in the next hypothesis. Committing them twice
+# would duplicate them on screen, which is the one thing this can break.
+_k._decode = lambda a: _words(*_SPAN25, ("quatre", 2.9, 3.4))
+_t2 = _k.step(_buf25(3.5))
+check("ce qui revient dans l-hypothese n-est pas fige deux fois",
+      _k.state.committed_text == "un deux trois", _k.state.committed_text)
+check("et le rognage traine derriere le figement",
+      abs(_t2 - 0.9) < 1e-6, "%.2f s" % _t2)
+
+
+# A drifting boundary is what the time skip cannot catch: the trim puts the
+# retention edge on a word boundary by construction, and Whisper moves its
+# boundaries between decodes. Here "deux" comes back 100 ms longer, well past
+# the 20 ms of slack, so only the commit-time guard can keep it off the screen
+# a second time.
+_kd = _st_mod.StreamingTranscriber(_FakeTr(), policy="alignatt", margin=0.5,
+                                   keep_s=2.0)
+_kd._decode = lambda a: _words(*_SPAN25[:2])
+_kd.step(_buf25(3.0))
+check("une borne qui derive passe le filtre temporel",
+      2.10 > _kd._held + 0.02,
+      "%.2f s > %.2f s" % (2.10, _kd._held + 0.02))
+_kd._decode = lambda a: _words(("un", 0.0, 1.0), ("deux", 1.0, 2.10),
+                               ("trois", 2.10, 2.40))
+_kd.step(_buf25(3.0))
+check("mais la garde au figement la refuse quand meme",
+      _kd.state.committed_text == "un deux trois", _kd.state.committed_text)
+
+# The guard must not eat a real repetition. Two identical words that do not
+# overlap are two words.
+_kr = _st_mod.StreamingTranscriber(_FakeTr(), policy="alignatt", margin=0.5,
+                                   keep_s=2.0)
+_kr._decode = lambda a: _words(("that", 0.0, 0.5), ("that", 0.5, 1.0),
+                               ("way", 1.0, 1.4))
+_kr.step(_buf25(2.0))
+check("un vrai mot repete n-est pas confondu avec un double",
+      _kr.state.committed_text == "that that way", _kr.state.committed_text)
+
+# A committed word is final, so its span must be in the audio's own frame.
+# While it kept the frame of the buffer it was decoded in, the timestamps fell
+# back to zero at every trim -- which is what made the harness count 47
+# doubles where none could exist.
+_ka = _st_mod.StreamingTranscriber(_FakeTr(), policy="alignatt", margin=0.5,
+                                   keep_s=0.0)
+_ka._decode = lambda a: _words(*_SPAN25[:2])
+_ka.step(_buf25(3.0))
+_ka._decode = lambda a: _words(("trois", 0.0, 0.9))
+_ka.step(_buf25(1.5))
+_last25 = _ka.state.committed[-1]
+check("les mots figes portent un horodatage absolu",
+      abs(_last25.start - 2.0) < 1e-6 and abs(_last25.end - 2.9) < 1e-6,
+      "%s [%.2f-%.2f]" % (_last25.text, _last25.start, _last25.end))
 
 print("\nVERDICT :", "UI OK" if not failures else f"ECHECS -> {failures}")
 sys.exit(1 if failures else 0)

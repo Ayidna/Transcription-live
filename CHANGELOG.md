@@ -1,5 +1,75 @@
 # Changelog
 
+## 2026-12-06 (11) — la nouvelle interface rejoint `beta`, `beta` rejoint `main`
+
+- `beta` rebasée sur l'interface reprise de `main` (`7d59847`, `0d2dc8b`).
+  Deux collisions résolues : le CHANGELOG (deux entrées « (7) », l'AlignAtt
+  devient « (7 bis) ») et les numéros de section du jeu de tests — `main` va
+  jusqu'à [31], la section de rétention devient **[32]**. 300 vérifications
+  vertes.
+- Le lien d'`ARCHITECTURE.md` vers `RESEARCH.md` pointe désormais sur la branche
+  `beta` : relatif, il aurait été cassé sur `main`, qui ne porte pas ce fichier.
+- Le dossier de recherche s'appelle **`Transcription live beta`** (table du
+  README), comme l'annonçait déjà la section « Lancer ».
+
+## 2026-12-06 (10) — un mot figé ne s'affiche plus deux fois
+
+- **Garde au figement.** `streaming.step` refuse de figer un mot qui répète le
+  précédent sur de l'audio qui le chevauche — la négation exacte du critère du
+  détecteur, donc zéro double par construction. Un vrai « that that » ne se
+  chevauche pas lui-même et passe. Mesuré : **0 double sur 960 rejeux**, contre
+  un rejeu sur quatre avant.
+- **Horodatages absolus dans `state.committed`.** Ils gardaient le repère du
+  tampon de décodage et redescendaient à zéro à chaque rognage. `bench.py` cesse
+  de compenser à la main (`Tracker.observe`, détecteur de doubles).
+- **Un premier correctif rejeté à la mesure** : ancrer le filtre sur le texte
+  des mots retenus faisait 58 → 44 doubles mais en ajoutait à 3 s.
+- **La valeur de `keep_s` remesurée sur code propre** : l'écart décroît
+  régulièrement (17,0 % → 5,5 % de 0 à 6 s) ; la rétention contre son absence
+  donne p ≤ 0,004. Au-delà de 1 s, ni paire ni tendance établie (p = 0,099),
+  pour +0,8 s de tampon et +7 ms par seconde. **2 s conservé comme marge, pas
+  comme optimum** ; le commentaire de `KEEP` est réécrit en conséquence.
+- `test_ui.py` [32] : quatre vérifications de plus (borne qui dérive, garde,
+  vraie répétition, horodatage absolu) — 241 au total.
+
+## 2026-12-06 (9) — la valeur de la rétention n'est pas départageable sur ce code
+
+- **Le classement de `keep_s` était lu sur la mauvaise statistique.** Trois jeux
+  de mesures donnaient trois classements contradictoires de la plage 1–4 s. La
+  cause n'était pas le nombre d'essais : la médiane agrégée, seule chose que
+  `bench.py compare` sait lire, mélange la difficulté de l'extrait et l'effet de
+  la variante — et la difficulté domine largement (de 0 % à 52 % d'un extrait à
+  l'autre, quand la rétention en déplace 5). Nouvelle sous-commande
+  **`bench.py paired`** : médiane par extrait, puis Wilcoxon apparié *entre
+  extraits*, avec l'estimé de Hodges-Lehmann. L'unité indépendante est
+  l'extrait, pas le rejeu ; huit reprises du même audio ne sont pas huit
+  observations.
+- **Jeu d'épreuve élargi** à 20 extraits tirés de 18 enregistrements de séance
+  différents, contre 8 venant de 6, dont un dominait la moyenne.
+- **Ce qui est établi** (960 rejeux) : la rétention bat son absence — cinq
+  comparaisons, même sens, 15 à 16 extraits sur 20 plus bas, p de 0,007 à
+  0,079 ; mots repris de 39 % à ~23 % ; latence d'affichage inchangée. Le coût
+  est monotone : **+1 s de tampon et +9 ms de décodage par seconde de
+  rétention**.
+- **Ce qui ne l'est pas** : la plage 1–6 s. Le rang de 2 s s'inverse selon
+  l'échantillon. Fixer 2 s au §13 était lire du bruit.
+- **Détecteur de double figement corrigé.** Il comptait 47 doubles à rétention
+  nulle, là où le mécanisme qu'il surveille ne peut pas s'exécuter : il
+  comparait des bornes issues de tampons différents, alors qu'un mot figé
+  conserve les horodatages du tampon où il a été décodé et que chaque rognage
+  déplace cette origine. `replay` convertit maintenant les bornes au cycle même.
+  Résultat : **0 double à rétention nulle**, et des doubles à toutes les valeurs
+  non nulles.
+- **Le figement en double est un vrai défaut, mesuré.** 51 rejeux sur 200 en
+  contiennent un. Apparié par extrait, un rejeu qui en contient un mesure
+  **+4,38 points** (p = 0,0017), soit le coût mécanique de l'insertion
+  elle-même. La distorsion injectée est donc de 0 à 4 points, sans tendance,
+  dans la plage même qu'il s'agissait de classer : **la valeur ne peut pas être
+  arrêtée avant correction**. Cause et pistes dans `RESEARCH.md` §14.
+- **Rétention explicite dans chaque variante du harnais.** `KEEP` valant
+  désormais 2.0, les variantes AlignAtt en héritaient silencieusement et ne
+  mesuraient plus « AlignAtt tel qu'il est publié ».
+
 ## 2026-12-06 — seconde passe sur l'interface, et le crash de suppression
 
 - **Supprimer un cours ne fige plus le logiciel.** Diagnostic avant
@@ -68,6 +138,56 @@
 - `test_ui.py` : sections [26] à [31], et les réglages du test vont dans
   `_ui_check/`, jamais dans le `settings.json` de l'utilisateur.
 
+## 2026-12-05 (8) — figer un mot n'oblige pas à oublier son audio
+
+- **La politique d'affichage gardait deux décisions dans la même main.**
+  `step()` renvoyait `trim = settled[-1].end` : dès qu'un mot était figé à
+  l'écran, son audio était jeté du tampon. C'est ce que font LocalAgreement-2
+  et AlignAtt tels qu'ils sont publiés, et pour une bonne raison dans leur
+  contexte — re-décoder y coûte cher. Ici, non : l'encodeur de Whisper
+  rembourre à 30 s quoi qu'on lui donne, donc un décodage coûte 289 ms plus
+  **26 ms par seconde de tampon**. Garder deux secondes de plus coûte une
+  cinquantaine de millisecondes.
+
+  Les deux décisions sont désormais séparées par `keep_s` : le mot reste figé
+  à l'écran, son audio reste dans le tampon comme contexte du décodage
+  suivant. Les mots retenus reviennent forcément dans l'hypothèse suivante,
+  donc ils y sont écartés, avec 20 ms de jeu pour absorber le tremblement des
+  bornes de mots de Whisper.
+
+- **Balayé sur 8 extraits × 3 essais entrelacés, contre le décodage
+  hors-ligne.** Écart médian : **12,8 % sans rétention, 8,2 % à 1 s, 3,7 % à
+  2 s.** Réécritures par mot 0,150 → 0,100. Aucun des huit extraits ne
+  régresse, quatre tombent à 0 % d'écart, et un extrait difficile passe de
+  95,5 % — un échec quasi total du modèle — à 29,5 %.
+
+  **La latence d'affichage ne bouge pas** : 0,854 s sans rétention, 0,835 s
+  avec. C'est le point important, et il tient à la façon dont cette
+  application affiche : un mot est montré comme provisoire bien avant d'être
+  figé, donc retarder le figement ne retarde pas la lecture. Le prix est de
+  29 ms de décodage et 1,7 point d'occupation GPU.
+
+  **Valeur retenue : 2 s.** Au-delà, 3 s mesure *pire* que 2 s en médiane et
+  équivalent en moyenne : ces points ne sont pas distingués par ces données,
+  et préférer 4 s serait relire le bruit.
+
+- **Le tampon maximum baisse** au lieu de monter : 8,12 s avec rétention
+  contre 9,48 s sans. Avec du contexte le décodeur fige plus régulièrement,
+  donc il rogne plus souvent ; sans contexte il reste parfois bloqué sans rien
+  figer, et le tampon s'emballe.
+
+- **Ce que ça règle sur AlignAtt.** Le premier balayage lui coûtait 11 points
+  de WER, mais son tampon tombait de 3,13 s à 1,64 s : figer tôt, c'était
+  jeter l'audio tôt. À tampon tenu il remonte de 23,1 % à 15,0 % — **huit des
+  onze points venaient de la famine du décodeur, pas de l'irréversibilité.**
+  Il reste malgré tout dominé : 15,0 % et 10,8 % contre 8,3 % pour
+  LocalAgreement-2 à rétention égale. La conclusion du 12e paragraphe de
+  `RESEARCH.md` tient, mais pour la bonne raison cette fois.
+
+- Section **[32]** du jeu de tests, 6 vérifications, dont celle qui épingle le
+  non-figement en double — le seul endroit où ce mécanisme peut casser
+  visiblement. **237 vérifications.**
+
 ## 2026-12-05 (7) — l'interface reprise point par point
 
 - **Plus de barre de titre blanche.** C'était l'élément le plus voyant de
@@ -124,6 +244,50 @@ Sections `[24]` et `[25]` de `test_ui.py`, et la capture d'écran de contrôle
 inclut maintenant le cadre de la fenêtre, puisque la barre de titre fait
 partie de ce qui est jugé.
 
+## 2026-12-05 (7 bis) — AlignAtt mesuré, et écarté
+
+- **`streaming.py` sait maintenant tenir deux politiques d'affichage**, et
+  `LocalAgreement-2` reste celle par défaut — non par conservatisme, mais
+  parce qu'elle gagne à la mesure.
+
+  Le contexte : l'équipe qui a publié LocalAgreement (ÚFAL, `whisper_streaming`)
+  l'a elle-même dépréciée au profit d'AlignAtt. Il fallait donc vérifier.
+
+- **Rejeu de 25 énoncés réels**, même audio, même décodeur, même cycle de
+  0,65 s. Le retard est celui que vit le lecteur : combien de temps après
+  qu'un mot a été prononcé il cesse d'être provisoire. La qualité est mesurée
+  contre le décodage complet de l'énoncé.
+
+  | politique | retard médian | WER |
+  |---|---|---|
+  | **agreement** | 1,01 s | **7,2 %** |
+  | alignatt, marge 0,15 | 0,45 s | 31,9 % |
+  | alignatt, marge 0,25 | 0,57 s | 18,5 % |
+  | alignatt, marge 0,35 | 0,68 s | 14,0 % |
+  | alignatt, marge 0,50 | 0,84 s | 12,3 % |
+  | alignatt, marge 0,80 | 1,11 s | 10,3 % |
+
+  AlignAtt est **dominé sur toute la courbe** : à chaque point il coûte plus
+  de WER qu'il n'économise de retard, et à marge 0,80 il est même plus lent
+  *et* moins bon. Il n'achète de la latence qu'en figeant des mots qui se
+  révèlent faux ensuite — exactement ce que l'écriture animée rend visible.
+
+- **Ce que ce résultat ne dit pas.** Il ne réfute pas l'AlignAtt publié. Ce
+  que j'ai implémenté est un **substitut par horodatage** : figer les mots
+  dont la fin tombe avant une marge. Le vrai AlignAtt regarde, à chaque pas de
+  décodage, **sur quelle trame audio le jeton courant porte son attention** —
+  un signal plus fin que des bornes de mots obtenues après coup par DTW et
+  filtre médian, et dont on sait qu'elles sont approximatives au bord du
+  tampon. Le substitut hérite donc de cette imprécision.
+
+  Un essai fidèle demanderait de passer par `ctranslate2.models.Whisper.align()`
+  et d'exploiter les paires (jeton, trame) brutes plutôt que les bornes de
+  mots lissées. C'est noté comme piste, pas comme conclusion.
+
+- Les deux politiques restent sélectionnables (`policy=`, `margin=`), parce
+  que jeter le code jetterait aussi la possibilité de refaire la mesure.
+  Section **[23]** du jeu de tests, 6 vérifications, dont une qui épingle la
+  valeur par défaut pour qu'elle ne dérive pas par accident.
 ## 2026-12-05 (6) — un harnais de mesure, et le bug qu'il a trouvé
 
 - **`bench.py` : rejouer un audio fixe et en sortir des chiffres
@@ -273,7 +437,7 @@ partie de ce qui est jugé.
   **partiels** d'un tampon qui grandit. Sur un décodage **complet**, elle est
   fiable — c'est ce qui en fait une référence d'évaluation valable ici.
 
-- Section **[20]** du jeu de tests : 9 vérifications, dont le gain de 608 ms
+- Section **[20b]** du jeu de tests : 9 vérifications, dont le gain de 608 ms
   mesuré sur le comportement réel du segmenteur.
 
 ## 2026-12-05 (4) — separer les voix : essaye, mesure, non livre
