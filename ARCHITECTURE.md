@@ -285,7 +285,7 @@ seconde coute 0,8 s de tampon et 7 ms de decodage. **Un mot fige ne bouge plus a
 l'ecran** : le tampon rend les mots retenus au decodage suivant, et le figement
 refuse un mot qui repete le precedent sur de l'audio qui le chevauche. Les mots
 figes portent un horodatage absolu. Voir
-[RESEARCH.md](RESEARCH.md) §13 et §14.
+[RESEARCH.md](https://github.com/Ayidna/Transcription-live/blob/beta/RESEARCH.md) §13 et §14 (branche `beta`).
 
 **Limite connue.** En dialogue, deux repliques enchainees en moins de 900 ms
 partent dans **le meme enonce**. NLLB traduit alors un bloc a deux voix. C'est

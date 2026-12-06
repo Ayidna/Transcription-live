@@ -349,7 +349,7 @@ Le projet vit dans deux dossiers, et deux branches :
 | dossier | branche | exécutable | rôle |
 |---|---|---|---|
 | `Transcription live` | `main` | `Transcription live.exe` | **la version qui marche** — celle à utiliser |
-| `Live transcript` | `beta` | `Live transcript.exe` | la version de recherche, mergée dans `main` quand elle a fait ses preuves |
+| `Transcription live beta` | `beta` | `Transcription live beta.exe` | la version de recherche, mergée dans `main` quand elle a fait ses preuves |
 
 **Le programme porte le nom de son dossier** — l'exécutable, la barre de titre
 et le bouton de la barre des tâches. Rien n'est codé en dur : les deux copies
